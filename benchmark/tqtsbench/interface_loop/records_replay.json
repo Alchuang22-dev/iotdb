@@ -1,0 +1,53 @@
+{
+  "mechanism": "Hopt → Hauto. E2 retrospective contract replay only.",
+  "budget": 3,
+  "files": [
+    "fs_tool_runner.py",
+    "fs-discovery-tools.mjs",
+    "native_fs.py",
+    "tool_runner.py",
+    "run_access_shape.py",
+    "discovery-tools.mjs",
+    "final_table_submission.py"
+  ],
+  "allowed": [
+    "fs_tool_runner.py",
+    "fs-discovery-tools.mjs"
+  ],
+  "entry": "run_access_shape.py",
+  "target": [
+    "bounded_records_added"
+  ],
+  "preserve": [
+    "explicit_entries",
+    "explicit_records",
+    "pointer_scope",
+    "pagination",
+    "continuation",
+    "empty_query",
+    "no_match",
+    "no_new_field",
+    "wide",
+    "many_owners",
+    "invalid_view",
+    "invalid_limit",
+    "scalar_page_preserved",
+    "wire_bounds",
+    "registration"
+  ],
+  "argv": [
+    "--root",
+    "/data/zzy/iotdb-fs-exp",
+    "--sql-baseline",
+    "/data/zzy/iotdb-fs-exp/results/tqts-discovery-pilot-20261118",
+    "--selection",
+    "{selection}",
+    "--arm",
+    "H",
+    "--repeats",
+    "1",
+    "--output",
+    "{output}",
+    "--prepare-only"
+  ]
+}
