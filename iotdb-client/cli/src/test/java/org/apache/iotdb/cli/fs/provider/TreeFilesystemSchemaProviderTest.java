@@ -19,6 +19,8 @@
 
 package org.apache.iotdb.cli.fs.provider;
 
+import org.apache.iotdb.cli.fs.command.FilesystemCommandParser;
+import org.apache.iotdb.cli.fs.command.TemporalOptions;
 import org.apache.iotdb.cli.fs.node.FsNode;
 import org.apache.iotdb.cli.fs.node.FsNodeType;
 import org.apache.iotdb.cli.fs.path.FsPath;
@@ -31,6 +33,8 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
@@ -58,6 +62,38 @@ public class TreeFilesystemSchemaProviderTest {
         .when(executor)
         .scan(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any());
     provider = new TreeFilesystemSchemaProvider(executor);
+  }
+
+  @Test
+  public void runsMergeDeviceStreamsInStartOrder() throws SQLException {
+    when(executor.query("SHOW TIMESERIES root.sg"))
+        .thenReturn(
+            SqlRow.list(
+                SqlRow.of("Timeseries", "root.sg.a.x", "DataType", "DOUBLE"),
+                SqlRow.of("Timeseries", "root.sg.b.x", "DataType", "DOUBLE")));
+    when(executor.query("SELECT * FROM root.sg.a ORDER BY time ASC"))
+        .thenReturn(SqlRow.list(SqlRow.of("Time", "10", "root.sg.a.x", "3")));
+    when(executor.query("SELECT * FROM root.sg.b ORDER BY time ASC"))
+        .thenReturn(
+            SqlRow.list(
+                SqlRow.of("Time", "1", "root.sg.b.x", "4"),
+                SqlRow.of("Time", "15", "root.sg.b.x", "5")));
+    TemporalOptions options =
+        TemporalOptions.from(
+            FilesystemCommandParser.parse("runs /root/sg --field x --op gt --threshold 0"));
+    List<String> spans = new ArrayList<>();
+    provider.temporal(
+        FsPath.absolute("/root/sg"),
+        options,
+        row ->
+            spans.add(
+                String.join(
+                    "/",
+                    row.get("object"),
+                    row.get("first_time"),
+                    row.get("last_time"),
+                    row.get("sample_count"))));
+    assertEquals(Arrays.asList("root.sg.b/1/15/2", "root.sg.a/10/10/1"), spans);
   }
 
   @Test

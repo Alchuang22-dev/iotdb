@@ -162,6 +162,7 @@ export async function apply(ctx, rawConfig = {}) {
     filesystemPath: rawConfig.filesystemPath,
     structuredPages: booleanConfig(rawConfig, "structuredPages", true),
     compactPages: booleanConfig(rawConfig, "compactPages", false),
+    predicateRuns: booleanConfig(rawConfig, "predicateRuns", false),
     filteredStats: booleanConfig(rawConfig, "filteredStats", false),
     runner: requiredString(rawConfig, "runner"),
     executable: requiredString(rawConfig, "executable"),
@@ -209,7 +210,7 @@ export async function apply(ctx, rawConfig = {}) {
     : {
         command: {
           type: "string",
-          enum: FS_COMMANDS,
+          enum: config.predicateRuns ? [...FS_COMMANDS, "runs"] : FS_COMMANDS,
           required: true,
           description:
             "Read-only operation. Use help with no other parameters to receive the complete contract.",
@@ -255,6 +256,18 @@ export async function apply(ctx, rawConfig = {}) {
           description: "TAG predicate value for eq, neq, or regexp.",
         },
       };
+  if (!sql && config.predicateRuns) {
+    parameters.op = {
+      type: "string", enum: ["gt", "ge", "lt", "le", "eq", "ne"],
+      description: "Numeric comparison for runs. Requires measurement and threshold.",
+    };
+    parameters.threshold = {
+      type: "string", description: "Finite decimal threshold for runs. Returns each matching run in time order with first_time, last_time and sample_count. Accepts time bounds, TAG filters, limit and offset.",
+    };
+    for (const key of ["measurement", "startMs", "endMs", "tagName", "limit", "offset"]) {
+      parameters[key].description += " Also supported by runs.";
+    }
+  }
   if (!sql && config.filteredStats) {
     parameters.aggregates = {
       type: "array",
@@ -392,6 +405,7 @@ export async function apply(ctx, rawConfig = {}) {
                 structuredPages: config.structuredPages,
                 compactPages: config.compactPages,
                 filteredStats: config.filteredStats,
+                ...(config.predicateRuns ? { predicateRuns: true } : {}),
                 parameters: args,
               }),
         };

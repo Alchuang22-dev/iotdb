@@ -21,6 +21,7 @@ package org.apache.iotdb.cli.fs.command;
 
 import org.apache.iotdb.cli.i18n.CliMessages;
 import org.apache.iotdb.cli.i18n.FsHelpMessages;
+import org.apache.iotdb.cli.i18n.FsTemporalMessages;
 import org.apache.iotdb.cli.i18n.FsWindowMessages;
 
 import java.io.PrintStream;
@@ -91,6 +92,16 @@ public final class FilesystemCommandHelp {
         "gaps path --field field [--windows start:end,...] [-n count] " + TEMPORAL_READ,
         FsHelpMessages.GAPS,
         "gaps /root/db/device --field value --windows 0:3599999,3600000:7199999 -f ndjson");
+    add(
+        "runs",
+        "runs path --field field --op gt|ge|lt|le|eq|ne --threshold number [-n count] "
+            + TEMPORAL_READ,
+        new String[] {
+          FsTemporalMessages.MESSAGE_READ_CONSECUTIVE_MATCHING_OBSERVATIONS_PER_ENTITY_FA2A0460,
+          FsTemporalMessages
+              .MESSAGE_RETURN_FIRST_TIME_LAST_TIME_AND_SAMPLE_COUNT_IN_START_TIME_ORDER_FALSE_NULL_OR_NONFINITE_VALUES_BREAK_A_RUN_ELAPSED_TIME_ALONE_DOES_NOT_INCLUSIVE_TIME_BOUNDS_CLIP_RUNS_OFFSET_AND_LIMIT_COUNT_RUNS_164759C4
+        },
+        "runs /db1/table1.csv --field temperature --op gt --threshold 0 -f csv");
     add(
         "sessions",
         "sessions path --field field --gap-ms duration [-n count] " + TEMPORAL_READ,

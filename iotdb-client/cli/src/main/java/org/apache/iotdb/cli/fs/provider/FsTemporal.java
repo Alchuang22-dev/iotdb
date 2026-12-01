@@ -29,6 +29,7 @@ import org.apache.iotdb.cli.i18n.FsTemporalMessages;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.sql.SQLException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -46,6 +47,9 @@ public final class FsTemporal {
     for (FsColumn c : schema) if ("TAG".equals(c.getCategory())) names.add("tag." + c.getName());
     names.add("field");
     switch (options.getMode()) {
+      case RUNS:
+        names.addAll(Arrays.asList("first_time", "last_time", "sample_count"));
+        break;
       case GAPS:
         names.addAll(
             Arrays.asList(
@@ -93,7 +97,9 @@ public final class FsTemporal {
     if (field == null || !"FIELD".equals(field.getCategory())) throw invalid(options.getField());
     if (options.getMode() != TemporalOptions.Mode.GAPS
         && !Arrays.asList("INT32", "INT64", "FLOAT", "DOUBLE").contains(field.getDataType()))
-      throw invalid(options.getField());
+      throw options.getMode() == TemporalOptions.Mode.RUNS
+          ? TemporalOptions.invalidRuns()
+          : invalid(options.getField());
     if (options.getMode() == TemporalOptions.Mode.EXTREME)
       for (String name : associated(options)) {
         FsColumn column = find(schema, name);
@@ -136,6 +142,8 @@ public final class FsTemporal {
     final TemporalOptions options;
     final RowVisitor output;
     final Map<List<String>, Group> groups = new LinkedHashMap<>();
+    // Input is sorted by time and entity. Emit in opening order even if a later run closes first.
+    final ArrayDeque<Run> pending = new ArrayDeque<>();
     boolean stopped;
 
     Engine(
@@ -176,8 +184,9 @@ public final class FsTemporal {
     boolean add(SqlRow row) throws SQLException {
       if (stopped) return false;
       String value = FsStatistics.value(row, options.getField());
-      if (value == null) return true;
-      if (options.getMode() != TemporalOptions.Mode.GAPS) {
+      boolean runs = options.getMode() == TemporalOptions.Mode.RUNS;
+      if (!runs && value == null) return true;
+      if (!runs && options.getMode() != TemporalOptions.Mode.GAPS) {
         try {
           new BigDecimal(value);
         } catch (NumberFormatException e) {
@@ -193,6 +202,19 @@ public final class FsTemporal {
             FsTemporalMessages
                 .EXCEPTION_ANALYSIS_REQUIRES_STRICTLY_INCREASING_TIMESTAMPS_WITHIN_EACH_ENTITY_655D0DE5);
       switch (options.getMode()) {
+        case RUNS:
+          if (options.matches(value)) {
+            if (group.open == null) {
+              group.open = new Run(group, time);
+              pending.addLast(group.open);
+            }
+            group.open.last = time;
+            group.open.count++;
+          } else if (group.open != null) {
+            group.open = null;
+            drainRuns(false);
+          }
+          break;
         case GAPS:
           if (group.previous != null) {
             Gap gap = new Gap(group.previous, time);
@@ -241,7 +263,35 @@ public final class FsTemporal {
       if (!stopped) stopped = !output.visit(row);
     }
 
+    final class Run {
+      final Group group;
+      final long first;
+      long last, count;
+
+      Run(Group group, long first) {
+        this.group = group;
+        this.first = first;
+      }
+    }
+
+    void drainRuns(boolean endOfInput) throws SQLException {
+      while (!pending.isEmpty() && !stopped) {
+        Run run = pending.getFirst();
+        if (!endOfInput && run.group.open == run) break;
+        pending.removeFirst();
+        Result row = run.group.base();
+        row.put("first_time", Long.toString(run.first), "INT64");
+        row.put("last_time", Long.toString(run.last), "INT64");
+        row.put("sample_count", Long.toString(run.count), "INT64");
+        emit(row.row());
+      }
+    }
+
     void finish() throws SQLException {
+      if (options.getMode() == TemporalOptions.Mode.RUNS) {
+        drainRuns(true);
+        return;
+      }
       for (Group group : groups.values()) {
         if (stopped) break;
         if (options.getMode() == TemporalOptions.Mode.SESSIONS) {
@@ -296,6 +346,7 @@ public final class FsTemporal {
 
     final class Group {
       final List<String> key;
+      Run open;
       Long previous;
       long sessionIndex, start, end, count;
       FsStatistics.ValueStats values;

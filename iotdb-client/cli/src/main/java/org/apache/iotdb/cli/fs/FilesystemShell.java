@@ -86,6 +86,7 @@ public class FilesystemShell {
           "schema",
           "stats",
           "gaps",
+          "runs",
           "sessions",
           "extreme",
           "count",
@@ -185,6 +186,7 @@ public class FilesystemShell {
             reductionRead.getFormat());
         return true;
       case GAPS:
+      case RUNS:
       case SESSIONS:
       case EXTREME:
         printTemporal(command);

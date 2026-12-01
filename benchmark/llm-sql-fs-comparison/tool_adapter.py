@@ -39,6 +39,7 @@ FS_COMMANDS = {
     "tail",
     "count",
     "stats",
+    "runs",
     "find",
     "tree",
     "stat",
@@ -108,7 +109,11 @@ def validate_filesystem_path(path, database):
 
 
 def filesystem_help(
-    path, structured_pages=True, compact_pages=False, filtered_stats=False
+    path,
+    structured_pages=True,
+    compact_pages=False,
+    filtered_stats=False,
+    predicate_runs=False,
 ):
     """Return the complete model-facing contract for the typed FS tool."""
     if compact_pages and not structured_pages:
@@ -139,13 +144,25 @@ This ablation mode does not bound model-facing CSV or provide next_offset; large
         if filtered_stats
         else "compute whole-object statistics or statistics for one measurement; time and tag filters are not supported"
     )
+    runs_contract = (
+        """
+- runs: for one numeric measurement, compare consecutive observations per full TAG tuple.
+  Supply measurement, op (gt, ge, lt, le, eq, ne) and threshold (finite decimal string).
+  False, NULL and nonfinite samples break a run. Time gaps alone do not.
+  Optional startMs/endMs (inclusive) and TAG filters select the input first.
+  Return each run in first_time order with first_time, last_time and sample_count.
+  limit and offset count runs. Use next_offset to continue structured pages.
+"""
+        if predicate_runs
+        else ""
+    )
     return f"""IoTDB controlled filesystem interface
 
 Fixed object path: {path}
 Output format: csv
 
 Parameters:
-- command (required enum): help, ls, schema, meta, cat, head, tail, count, stats, stat, file
+- command (required enum): help, ls, schema, meta, cat, head, tail, count, stats, stat, file{", runs" if predicate_runs else ""}
 - startMs (optional integer): inclusive UTC epoch-millisecond lower bound; {stats_filter_scope} only; omitted means no lower bound
 - endMs (optional integer): inclusive UTC epoch-millisecond upper bound; {stats_filter_scope} only; omitted means no upper bound
 - measurement (optional string): one FIELD measurement identifier; schema/count/stats/cat/head only; omitted means all applicable columns
@@ -154,7 +171,7 @@ Parameters:
 - tagName (optional string): TAG column identifier; {stats_filter_scope} only and requires tagOperator
 - tagOperator (optional enum): eq, neq, regexp, is-null, not-null; {stats_filter_scope} only and requires tagName
 - tagValue (optional string): required for eq/neq/regexp and forbidden for is-null/not-null
-{stats_parameters}
+{stats_parameters}{runs_contract}
 
 Command behavior:
 - help: return this complete contract without starting the IoTDB CLI; no optional parameters
@@ -176,7 +193,12 @@ All calls are read-only and the path cannot be supplied or changed by the caller
 
 
 def build_typed_filesystem_command(
-    parameters, path, database, max_limit=MAX_PAGE_LIMIT, filtered_stats=False
+    parameters,
+    path,
+    database,
+    max_limit=MAX_PAGE_LIMIT,
+    filtered_stats=False,
+    predicate_runs=False,
 ):
     """Validate typed FS arguments and render one deterministic CLI command."""
     if not isinstance(parameters, dict):
@@ -194,13 +216,16 @@ def build_typed_filesystem_command(
     }
     if filtered_stats:
         allowed_keys.add("aggregates")
+    if predicate_runs:
+        allowed_keys.update({"op", "threshold"})
     unknown = set(parameters) - allowed_keys
     if unknown:
         raise ValueError(
             "unknown filesystem parameter(s): " + ", ".join(sorted(unknown))
         )
     command = parameters.get("command")
-    if command not in TYPED_FS_COMMANDS:
+    runs = predicate_runs and command == "runs"
+    if not runs and command not in TYPED_FS_COMMANDS:
         raise ValueError("filesystem command is not in the allowed enum")
     path = validate_filesystem_path(path, database)
     optional = {key for key in parameters if key != "command"}
@@ -272,6 +297,31 @@ def build_typed_filesystem_command(
         "tagValue": filter_commands,
         "aggregates": {"stats"},
     }
+    if runs:
+        for key in (
+            "measurement",
+            "limit",
+            "offset",
+            "startMs",
+            "endMs",
+            "tagName",
+            "tagOperator",
+            "tagValue",
+        ):
+            applicability[key] = applicability[key] | {"runs"}
+        applicability.update(op={"runs"}, threshold={"runs"})
+        if (
+            "measurement" not in parameters
+            or parameters.get("op") not in ("gt", "ge", "lt", "le", "eq", "ne")
+            or not isinstance(parameters.get("threshold"), str)
+            or not re.fullmatch(
+                r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?",
+                parameters["threshold"],
+            )
+        ):
+            raise ValueError(
+                "runs requires measurement, a numeric comparison op and a finite decimal threshold string"
+            )
     unsupported = {
         name for name in optional if command not in applicability.get(name, set())
     }
@@ -293,10 +343,12 @@ def build_typed_filesystem_command(
     tokens = [command]
     if command in {"ls", "schema", "meta", "cat", "head", "count", "stats"}:
         tokens.extend(["--format", "csv"])
-    if command == "tail":
+    if command in {"tail", "runs"}:
         tokens.extend(["--format", "csv"])
     if "measurement" in parameters:
-        tokens.extend(["--measurements", parameters["measurement"]])
+        tokens.extend(["--field" if runs else "--measurements", parameters["measurement"]])
+    if runs:
+        tokens.extend(["--op", parameters["op"], "--threshold", parameters["threshold"]])
     if "startMs" in parameters:
         tokens.extend(["--start", str(parameters["startMs"])])
     if "endMs" in parameters:
@@ -377,6 +429,8 @@ def validate_command(command, arm, database):
                 "--tag-match",
                 "--tag-filter",
             },
+            "runs": {"-f", "--format", "--field", "--op", "--threshold", "--limit", "--offset",
+                     "--start", "--end", "--tag-filter", "--tag-match"},
             "head": {
                 "-f",
                 "--format",

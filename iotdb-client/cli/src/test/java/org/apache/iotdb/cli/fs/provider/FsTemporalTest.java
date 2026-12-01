@@ -19,6 +19,7 @@
 
 package org.apache.iotdb.cli.fs.provider;
 
+import org.apache.iotdb.cli.fs.command.FilesystemCommandParser;
 import org.apache.iotdb.cli.fs.command.ReadOptions;
 import org.apache.iotdb.cli.fs.command.TemporalOptions;
 import org.apache.iotdb.cli.fs.command.TemporalOptions.Mode;
@@ -71,6 +72,56 @@ public class FsTemporalTest {
           return true;
         });
     return out;
+  }
+
+  @Test
+  public void runsReturnExactBoundariesInStartOrderAcrossEntities() throws Exception {
+    List<FsColumn> columns =
+        Arrays.asList(new FsColumn("site", "TAG", "STRING"), new FsColumn("x", "FIELD", "INT64"));
+    List<SqlRow> rows =
+        Arrays.asList(
+            SqlRow.of("time", "0", "site", "A", "x", "9007199254740994"),
+            SqlRow.of("time", "1", "site", "A", "x", "9007199254740994"),
+            SqlRow.of("time", "2", "site", "B", "x", "9007199254740993"),
+            SqlRow.of("time", "3", "site", "B", "x", "9007199254740992"),
+            SqlRow.of("time", "5", "site", "A", "x", "9007199254740993"),
+            SqlRow.of("time", "6", "site", "A", "x", null),
+            SqlRow.of("time", "7", "site", "A", "x", "9007199254740994"),
+            SqlRow.of("time", "8", "site", "A", "x", "9007199254740994"));
+    TemporalOptions options =
+        TemporalOptions.from(
+            FilesystemCommandParser.parse(
+                "runs /d/t.csv --field x --op ge --threshold 9007199254740993 --start 1 --end 7"));
+    List<SqlRow> out = run(columns, rows, options);
+    List<String> summaries = new ArrayList<>();
+    for (SqlRow row : out)
+      summaries.add(
+          String.join(
+              "/",
+              row.get("tag.site"),
+              row.get("first_time"),
+              row.get("last_time"),
+              row.get("sample_count")));
+    assertEquals(Arrays.asList("A/1/5/2", "B/2/2/1", "A/7/7/1"), summaries);
+  }
+
+  @Test
+  public void runComparisonsUseDecimalBoundariesAndExcludeNonfiniteSamples() {
+    String[] operators = {"gt", "ge", "lt", "le", "eq", "ne"};
+    String[] expected = {"001", "011", "100", "110", "010", "101"};
+    for (int i = 0; i < operators.length; i++) {
+      TemporalOptions o =
+          TemporalOptions.from(
+              FilesystemCommandParser.parse(
+                  "runs /d/t.csv --field y --op " + operators[i] + " --threshold -1e-1"));
+      StringBuilder actual = new StringBuilder();
+      for (String value : Arrays.asList("-0.11", "-0.10", "-0.09"))
+        actual.append(o.matches(value) ? '1' : '0');
+      assertEquals(expected[i], actual.toString());
+      assertFalse(o.matches(null));
+      assertFalse(o.matches("NaN"));
+      assertFalse(o.matches("Infinity"));
+    }
   }
 
   @Test

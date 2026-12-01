@@ -688,6 +688,7 @@ def controlled_baseline(
     structured_pages=True,
     compact_pages=False,
     filtered_stats=False,
+    predicate_runs=False,
 ):
     """Return the final baseline patch and process environment for one trial."""
     if arm not in {"sql", "filesystem"}:
@@ -699,6 +700,8 @@ def controlled_baseline(
             raise ValueError("structured_pages must be a boolean")
         if type(compact_pages) is not bool:
             raise ValueError("compact_pages must be a boolean")
+        if type(predicate_runs) is not bool or (predicate_runs and not structured_pages):
+            raise ValueError("predicate_runs requires a boolean and structured pages")
         if type(filtered_stats) is not bool:
             raise ValueError("filtered_stats must be a boolean")
         if compact_pages and not structured_pages:
@@ -749,6 +752,7 @@ def controlled_baseline(
         environment["EXP_TASK_FS_PATH"] = filesystem_path
         environment["EXP_FS_STRUCTURED_PAGES"] = str(structured_pages).lower()
         environment["EXP_FS_COMPACT_PAGES"] = str(compact_pages).lower()
+        environment["EXP_FS_PREDICATE_RUNS"] = str(predicate_runs).lower()
         environment["EXP_FS_FILTERED_STATS"] = str(filtered_stats).lower()
     return source_dir / "dsh-baseline.patch.yml", environment
 

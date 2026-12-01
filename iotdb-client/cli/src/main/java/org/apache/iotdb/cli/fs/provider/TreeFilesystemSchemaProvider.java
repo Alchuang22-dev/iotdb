@@ -240,6 +240,13 @@ public class TreeFilesystemSchemaProvider implements FilesystemSchemaProvider {
           .add(column(row));
     }
     for (List<FsColumn> schema : devices.values()) FsTemporal.validate(schema, options);
+    // Each device is scanned separately. Merge their chronologies before applying output
+    // pagination.
+    List<SqlRow> runs =
+        options.getMode() == TemporalOptions.Mode.RUNS && devices.size() > 1
+            ? new ArrayList<>()
+            : null;
+    RowVisitor output = runs == null ? visitor : runs::add;
     for (Map.Entry<String, List<FsColumn>> device : devices.entrySet()) {
       RowNormalizer normalizer = new RowNormalizer(true);
       if (!FsTemporal.run(
@@ -254,7 +261,11 @@ public class TreeFilesystemSchemaProvider implements FilesystemSchemaProvider {
                       + options.scanOptions().timePredicate()
                       + " ORDER BY time ASC",
                   row -> sink.visit(normalizer.apply(row))),
-          visitor)) break;
+          output)) break;
+    }
+    if (runs != null) {
+      runs.sort(java.util.Comparator.comparingLong(row -> Long.parseLong(row.get("first_time"))));
+      for (SqlRow row : runs) if (!visitor.visit(row)) break;
     }
   }
 

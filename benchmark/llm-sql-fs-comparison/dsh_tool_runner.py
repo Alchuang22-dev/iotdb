@@ -44,7 +44,7 @@ DATABASE_NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*\Z")
 MAX_REQUEST_BYTES = 32768
 MAX_PAGE_RENDER_BYTES = 40000
 MAX_PAGE_SOURCE_BYTES = 8 * 1024 * 1024
-PAGE_COMMANDS = {"cat", "head", "tail"}
+PAGE_COMMANDS = {"cat", "head", "tail", "runs"}
 INTEGER_CELL = re.compile(r"[+-]?[0-9]+\Z")
 NUMBER_CELL = re.compile(
     r"[+-]?(?:(?:[0-9]+(?:\.[0-9]*)?)|(?:\.[0-9]+))(?:[eE][+-]?[0-9]+)?\Z"
@@ -97,7 +97,17 @@ def _compact_cell(column, value, measurement):
 
 def _structured_page(parameters, output_dir, compact=False):
     columns, fetched_rows = _read_csv_rows(output_dir)
-    if compact:
+    if parameters["command"] == "runs":
+        # The controlled path and field are already bound. Keep entity keys and exact integer cells.
+        indices = [
+            i
+            for i, name in enumerate(columns)
+            if name.startswith("tag.")
+            or name in {"first_time", "last_time", "sample_count"}
+        ]
+        columns = [columns[i] for i in indices]
+        fetched_rows = [[row[i] for i in indices] for row in fetched_rows]
+    if compact and parameters["command"] != "runs":
         measurement = parameters.get("measurement")
         fetched_rows = [
             [
@@ -113,7 +123,7 @@ def _structured_page(parameters, output_dir, compact=False):
     rows = fetched_rows[:requested_limit]
 
     def make_page(selected):
-        has_more = command in {"cat", "head"} and len(fetched_rows) > len(selected)
+        has_more = command in {"cat", "head", "runs"} and len(fetched_rows) > len(selected)
         return {
             "columns": columns,
             "rows": selected,
@@ -163,6 +173,8 @@ def execute_request(request):
             "filteredStats",
         }
     )
+    if arm == "filesystem" and "predicateRuns" in request:
+        expected_keys.add("predicateRuns")
     if set(request) != expected_keys:
         raise ValueError("runner request has an invalid shape")
     database = request["database"]
@@ -195,14 +207,17 @@ def execute_request(request):
             raise ValueError("structuredPages must be a boolean")
         if type(compact_pages) is not bool:
             raise ValueError("compactPages must be a boolean")
+        predicate_runs = request.get("predicateRuns", False)
+        if type(predicate_runs) is not bool or (predicate_runs and not structured_pages):
+            raise ValueError("predicateRuns requires a boolean and structured pages")
         if type(filtered_stats) is not bool:
             raise ValueError("filteredStats must be a boolean")
         if compact_pages and not structured_pages:
             raise ValueError("compactPages requires structuredPages")
         command = build_typed_filesystem_command(
-            parameters, fixed_path, database, filtered_stats=filtered_stats
+            parameters, fixed_path, database, filtered_stats=filtered_stats, predicate_runs=predicate_runs
         )
-        if structured_pages and parameters["command"] in {"cat", "head"}:
+        if structured_pages and parameters["command"] in {"cat", "head", "runs"}:
             requested_limit = parameters.get("limit", DEFAULT_PAGE_LIMIT)
             fetch_parameters = dict(parameters, limit=requested_limit + 1)
             command = build_typed_filesystem_command(
@@ -211,6 +226,7 @@ def execute_request(request):
                 database,
                 max_limit=MAX_PAGE_LIMIT + 1,
                 filtered_stats=filtered_stats,
+                predicate_runs=predicate_runs,
             )
         validation = {
             "kind": parameters["command"],
@@ -221,7 +237,7 @@ def execute_request(request):
     output_dir = _artifact_directory(output_root, call_id)
     if command is None:
         help_text = filesystem_help(
-            fixed_path, structured_pages, compact_pages, filtered_stats
+            fixed_path, structured_pages, compact_pages, filtered_stats, predicate_runs
         )
         stdout_path = output_dir / "stdout.txt"
         stderr_path = output_dir / "stderr.txt"

@@ -29,3 +29,21 @@ class FinalTableTest(unittest.TestCase):
     def test_no_prose_or_tool_fallback(self):
         for value in [{"answer":"42"},{"final_table":None},{"final_table":{"columns":["a"],"rows":[[1,2]]}},{"final_table":{"columns":["A","a"],"rows":[[1,2]]}},{"final_table":{"columns":["a"],"rows":[[{"value":1}]]}}]:
             with self.assertRaises(ValueError):serialize_final_table(value)
+
+
+class SubmissionEnvelopeTest(unittest.TestCase):
+    def test_prose_and_extra_fences(self):
+        from analyze_pilot import final_object
+        obj = {"answer": "done", "final_commands": [], "evidence_call_ids": [],
+               "final_table": {"columns": ["x"], "rows": [["{value}"]]}}
+        text = json.dumps(obj)
+        for prefix, suffix in [("Observation.\n", ""), ("```\nObservation.\n```\n```json\n", "\n```")]:
+            self.assertEqual(final_object(prefix + text + suffix), obj)
+
+    def test_rejects_incomplete_ambiguous_and_nested_envelopes(self):
+        from final_table_submission import trailing_submission
+        obj = '{"answer":1,"final_commands":[],"evidence_call_ids":[],"final_table":null}'
+        for text in [obj[:-1], obj+'\n'+obj, 'Prose\n[\n'+obj,
+                     'Observation\n{"nested":\n'+obj+'}', obj+' trailing prose',
+                     obj.replace('"answer":1', '"answer":1,"answer":2')]:
+            self.assertEqual(trailing_submission(text), {})

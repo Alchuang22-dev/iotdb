@@ -26,6 +26,7 @@ import re
 import statistics
 import sys
 
+from final_table_submission import trailing_submission
 from tool_runner import execute
 
 
@@ -34,6 +35,7 @@ def read(path):
 
 
 def final_object(text):
+    original_text = text
     fenced = re.findall(r"```(?:json)?\s*([\s\S]*?)```", text)
     if len(fenced) == 1:
         text = fenced[0]
@@ -42,7 +44,7 @@ def final_object(text):
         value = json.loads(text)
         return value if isinstance(value, dict) else {}
     except ValueError:
-        return {}
+        return trailing_submission(original_text)
 
 
 def offline_query(config, output, label, sql):

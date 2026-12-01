@@ -237,6 +237,39 @@ class ControlledToolRunnerTest(unittest.TestCase):
         metadata = json.loads((artifact / "metadata.json").read_text(encoding="utf-8"))
         self.assertFalse(metadata["cliStarted"])
 
+    def test_runs_are_opt_in_and_page_complete_segments(self):
+        parameters = dict(
+            command="runs", measurement="x", op="ge", threshold="-1.20", limit=1
+        )
+        request = self.request("filesystem", parameters)
+        with self.assertRaises(ValueError):
+            execute_request(request)
+        self.cli.write_text(
+            f"#!{sys.executable}\n"
+            "print('object,tag.site,field,first_time,last_time,sample_count')\n"
+            "print('tbl,A,x,9007199254740993,9007199254740995,2')\n"
+            "print('tbl,B,x,9007199254740994,9007199254740994,1')\n",
+            encoding="utf-8",
+        )
+        request.update(predicateRuns=True, compactPages=True)
+        page = execute_request(request)["page"]
+        self.assertEqual(
+            page["columns"], ["tag.site", "first_time", "last_time", "sample_count"]
+        )
+        self.assertEqual(
+            page["rows"], [["A", "9007199254740993", "9007199254740995", "2"]]
+        )
+        self.assertEqual(page["next_offset"], 1)
+        for changes in (
+            {"op": "contains"},
+            {"threshold": "NaN"},
+            {"threshold": "0;foo"},
+            {"command": "cat"},
+            {"command": "runs", "aggregates": ["min"]},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                execute_request(dict(request, parameters=dict(parameters, **changes)))
+
     def test_typed_raw_ablation_keeps_csv_without_page_metadata(self):
         self.cli.write_text(
             f"#!{sys.executable}\nprint('time,device,value')\nprint('1000,device_2,20.0')\n",

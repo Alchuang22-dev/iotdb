@@ -89,6 +89,7 @@
         filesystemPath: !!js process.env.EXP_TASK_FS_PATH
         structuredPages: !!js process.env.EXP_FS_STRUCTURED_PAGES
         compactPages: !!js process.env.EXP_FS_COMPACT_PAGES
+        predicateRuns: !!js process.env.EXP_FS_PREDICATE_RUNS
         filteredStats: !!js process.env.EXP_FS_FILTERED_STATS
         runner: !!js process.env.EXP_DSH_TOOL_RUNNER
         executable: !!js process.env.EXP_IOTDB_TOOL_EXECUTABLE

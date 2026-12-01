@@ -39,6 +39,7 @@ public class FilesystemCommand {
     WINDOWS,
     REDUCE,
     GAPS,
+    RUNS,
     SESSIONS,
     EXTREME,
     COUNT,

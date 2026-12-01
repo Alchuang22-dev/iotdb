@@ -17,6 +17,7 @@
  * under the License.
  */
 // Both conditions use the same two tool definitions and the same SQL executor.
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { apply as registerSql } from './discovery-tools.mjs';
 
@@ -33,7 +34,12 @@ export async function apply(ctx, config) {
       if (!allow.includes(tool.name)) return;
       ctx.tools.register({ ...tool, async execute(args, exec) {
         if (++attempts > limit) throw new Error('Shared tool budget exhausted');
-        return tool.execute(args, exec);
+        const result = await tool.execute(args, exec);
+        if (!config.receiptSubmission || result.isError || tool.name === 'dataset_context') return result;
+        const payload = JSON.parse(result.content);
+        if (!Array.isArray(payload.results) && !Array.isArray(payload.rows)) return result;
+        const receipt_id = createHash('sha256').update(String(exec.callId)).digest('hex').slice(0, 20);
+        return { ...result, content: JSON.stringify({ receipt_id, ...payload }) };
       } });
     } } };
   }

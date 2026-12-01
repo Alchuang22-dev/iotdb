@@ -166,6 +166,7 @@ public class FilesystemCommandParser {
         else WindowGrid.from(reduction);
         return reduction;
       case GAPS:
+      case RUNS:
       case SESSIONS:
       case EXTREME:
         validateScope(args);
@@ -810,13 +811,15 @@ public class FilesystemCommandParser {
                           "--tag-match")
                       .contains(flag));
         case "gaps":
+        case "runs":
         case "sessions":
         case "extreme":
           return "--field".equals(flag)
+              || ("runs".equals(command) && ("--op".equals(flag) || "--threshold".equals(flag)))
               || ("sessions".equals(command) && "--gap-ms".equals(flag))
               || ("extreme".equals(command)
                   && ("--mode".equals(flag) || "-m".equals(flag) || "--measurements".equals(flag)))
-              || (!"sessions".equals(command) && "--windows".equals(flag))
+              || (("extreme".equals(command) || "gaps".equals(command)) && "--windows".equals(flag))
               || "-f".equals(flag)
               || "--format".equals(flag)
               || "-n".equals(flag)
