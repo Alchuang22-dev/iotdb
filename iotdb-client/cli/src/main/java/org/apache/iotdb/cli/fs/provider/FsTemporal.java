@@ -47,6 +47,20 @@ public final class FsTemporal {
     for (FsColumn c : schema) if ("TAG".equals(c.getCategory())) names.add("tag." + c.getName());
     names.add("field");
     switch (options.getMode()) {
+      case CADENCE:
+        names.addAll(
+            Arrays.asList(
+                "first_time",
+                "last_time",
+                "sample_count",
+                "finite_count",
+                "min_delta_ms",
+                "max_delta_ms",
+                "cadence_ms"));
+        break;
+      case ROLLING:
+        names.addAll(Arrays.asList("first_time", "last_time", "sample_count", "score"));
+        break;
       case RUNS:
         names.addAll(Arrays.asList("first_time", "last_time", "sample_count"));
         break;
@@ -185,8 +199,10 @@ public final class FsTemporal {
       if (stopped) return false;
       String value = FsStatistics.value(row, options.getField());
       boolean runs = options.getMode() == TemporalOptions.Mode.RUNS;
-      if (!runs && value == null) return true;
-      if (!runs && options.getMode() != TemporalOptions.Mode.GAPS) {
+      boolean rolling = options.getMode() == TemporalOptions.Mode.ROLLING;
+      boolean cadence = options.getMode() == TemporalOptions.Mode.CADENCE;
+      if (!rolling && !runs && !cadence && value == null) return true;
+      if (!rolling && !runs && !cadence && options.getMode() != TemporalOptions.Mode.GAPS) {
         try {
           new BigDecimal(value);
         } catch (NumberFormatException e) {
@@ -202,6 +218,23 @@ public final class FsTemporal {
             FsTemporalMessages
                 .EXCEPTION_ANALYSIS_REQUIRES_STRICTLY_INCREASING_TIMESTAMPS_WITHIN_EACH_ENTITY_655D0DE5);
       switch (options.getMode()) {
+        case CADENCE:
+          if (group.count++ == 0) group.start = time;
+          else {
+            BigInteger delta = distance(group.previous, time);
+            group.minDelta = group.minDelta == null ? delta : group.minDelta.min(delta);
+            group.maxDelta = group.maxDelta == null ? delta : group.maxDelta.max(delta);
+          }
+          group.end = time;
+          if (value != null
+              && !"NaN".equals(value)
+              && !"Infinity".equals(value)
+              && !"-Infinity".equals(value)) group.finiteCount++;
+          break;
+        case ROLLING:
+          RollingWindow.SampleResult result = group.rolling.add(time, value);
+          if (result != null) emit(group.rollingRow(result));
+          break;
         case RUNS:
           if (options.matches(value)) {
             if (group.open == null) {
@@ -294,6 +327,17 @@ public final class FsTemporal {
       }
       for (Group group : groups.values()) {
         if (stopped) break;
+        if (options.getMode() == TemporalOptions.Mode.CADENCE) {
+          emit(group.cadenceRow());
+          continue;
+        }
+        if (group.rolling != null) {
+          for (RollingWindow.SampleResult result : group.rolling.ranked()) {
+            emit(group.rollingRow(result));
+            if (stopped) break;
+          }
+          continue;
+        }
         if (options.getMode() == TemporalOptions.Mode.SESSIONS) {
           if (group.values != null) emit(group.sessionRow());
           continue;
@@ -346,15 +390,18 @@ public final class FsTemporal {
 
     final class Group {
       final List<String> key;
+      final RollingWindow rolling;
       Run open;
       Long previous;
-      long sessionIndex, start, end, count;
+      long sessionIndex, start, end, count, finiteCount;
+      BigInteger minDelta, maxDelta;
       FsStatistics.ValueStats values;
       final List<GapState> gaps = new ArrayList<>();
       final List<SqlRow> extremes = new ArrayList<>();
 
       Group(List<String> key) {
         this.key = key;
+        rolling = options.getRolling() == null ? null : new RollingWindow(options.getRolling());
         for (int i = 0; i < windows(); i++) {
           gaps.add(new GapState());
           extremes.add(null);
@@ -369,6 +416,27 @@ public final class FsTemporal {
         for (int i = 0; i < tags.size(); i++) row.put("tag." + tags.get(i).getName(), key.get(i));
         row.put("field", options.getField());
         return row;
+      }
+
+      SqlRow cadenceRow() {
+        Result row = base();
+        row.put("first_time", Long.toString(start), "INT64");
+        row.put("last_time", Long.toString(end), "INT64");
+        row.put("sample_count", Long.toString(count), "INT64");
+        row.put("finite_count", Long.toString(finiteCount), "INT64");
+        row.put("min_delta_ms", minDelta == null ? null : minDelta.toString());
+        row.put("max_delta_ms", maxDelta == null ? null : maxDelta.toString());
+        row.put("cadence_ms", count >= 3 && minDelta.equals(maxDelta) ? minDelta.toString() : null);
+        return row.row();
+      }
+
+      SqlRow rollingRow(RollingWindow.SampleResult window) {
+        Result row = base();
+        row.put("first_time", Long.toString(window.first), "INT64");
+        row.put("last_time", Long.toString(window.last), "INT64");
+        row.put("sample_count", Integer.toString(options.getRolling().samples), "INT32");
+        row.put("score", rolling.score(window).toString());
+        return row.row();
       }
 
       SqlRow sessionRow() {

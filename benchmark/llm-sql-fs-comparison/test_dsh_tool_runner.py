@@ -204,9 +204,7 @@ class ControlledToolRunnerTest(unittest.TestCase):
             standard_page["rows"],
             [["1000", "007", "20.500"], ["1100", "007", "\\N"]],
         )
-        compact_metadata = json.loads(
-            (artifact / "metadata.json").read_text()
-        )
+        compact_metadata = json.loads((artifact / "metadata.json").read_text())
         self.assertLess(
             compact_metadata["modelOutputBytes"],
             _page_bytes(standard_page),
@@ -236,6 +234,95 @@ class ControlledToolRunnerTest(unittest.TestCase):
         )
         metadata = json.loads((artifact / "metadata.json").read_text(encoding="utf-8"))
         self.assertFalse(metadata["cliStarted"])
+
+    def test_cadence_pages_are_scoped_and_opt_in(self):
+        params = dict(
+            command="cadence",
+            measurement="x",
+            tagName="site",
+            tagOperator="neq",
+            tagValue="c",
+            startMs=0,
+            endMs=90,
+            limit=1,
+        )
+        request = self.request("filesystem", params, "profile")
+        request.update(rollingWindows=True)
+        with self.assertRaises(ValueError):
+            execute_request(request)
+        self.cli.write_text(
+            f"#!{sys.executable}\nimport sys\n"
+            "cmd=sys.argv[-1]; assert '--start 0' in cmd and '--end 90' in cmd and '--tag-filter site neq c' in cmd\n"
+            "print('tag.site,first_time,last_time,sample_count,finite_count,min_delta_ms,max_delta_ms,cadence_ms')\n"
+            "print('a,0,90,10,10,10,10,10')\nprint('b,0,90,4,4,30,30,30')\n"
+        )
+        request.update(samplingCadence=True)
+        page = execute_request(request)["page"]
+        self.assertEqual(page["next_offset"], 1)
+        self.assertEqual(page["rows"], [["a", "0", "90", "10", "10", "10", "10", "10"]])
+
+    def test_cadence_preserves_the_old_empty_page_and_only_diagnoses_first_page(self):
+        self.cli.write_text(
+            f"#!{sys.executable}\nimport sys\n"
+            "if sys.argv[-1].startswith('cadence '):\n"
+            " print('tag.site,first_time,last_time,sample_count,finite_count,min_delta_ms,max_delta_ms,cadence_ms')\n"
+            " print('a,0,90,10,10,10,10,10')\n"
+            "else: print('tag.site,first_time,last_time,sample_count,score')\n"
+        )
+        params = dict(
+            command="rolling", measurement="x", widthMs=40, cadenceMs=20, metric="avg"
+        )
+        for call, enabled, offset, expect in (
+            ("old", False, 0, False),
+            ("new", True, 0, True),
+            ("past", True, 1, False),
+        ):
+            request = self.request("filesystem", dict(params, offset=offset), call)
+            request.update(rollingWindows=True, samplingCadence=enabled)
+            result = execute_request(request)
+            self.assertEqual(result["page"]["rows"], [])
+            self.assertEqual("cadence_diagnostic" in result["page"], expect)
+            self.assertEqual(
+                (Path(result["artifactDirectory"]) / "cadence-diagnostic").exists(),
+                expect,
+            )
+            if expect:
+                self.assertIn(
+                    "Observed regular period is 10 ms",
+                    result["page"]["cadence_diagnostic"],
+                )
+
+    def test_rolling_contract_and_ranked_page(self):
+        params = dict(
+            command="rolling",
+            widthMs=40,
+            cadenceMs=10,
+            measurement="x",
+            metric="var_samp",
+            order="desc",
+            top=2,
+            limit=1,
+        )
+        request = self.request("filesystem", params)
+        with self.assertRaises(ValueError):
+            execute_request(request)
+        request.update(rollingWindows=True, compactPages=True)
+        for changes in (
+            {"widthMs": 39},
+            {"strideSamples": 0},
+            {"metric": "sum"},
+            {"order": "time"},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                execute_request(dict(request, parameters=dict(params, **changes)))
+        self.cli.write_text(
+            f"#!{sys.executable}\n"
+            "print('tag.site,first_time,last_time,sample_count,score')\n"
+            "print('a,10,40,4,1.5')\nprint('a,20,50,4,1.2')\n"
+        )
+        page = execute_request(request)["page"]
+        self.assertEqual(page["rows"], [["a", "10", "40", "4", "1.5"]])
+        self.assertEqual(page["next_offset"], 1)
 
     def test_runs_are_opt_in_and_page_complete_segments(self):
         parameters = dict(

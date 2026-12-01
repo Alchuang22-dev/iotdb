@@ -30,6 +30,15 @@ import signal
 import subprocess
 import time
 
+ROLLING_FLAGS = {
+    "widthMs": "--width-ms",
+    "cadenceMs": "--cadence-ms",
+    "strideSamples": "--stride",
+    "metric": "--metric",
+    "order": "--order",
+    "top": "--top",
+}
+
 FS_COMMANDS = {
     "ls",
     "schema",
@@ -39,6 +48,8 @@ FS_COMMANDS = {
     "tail",
     "count",
     "stats",
+    "cadence",
+    "rolling",
     "runs",
     "find",
     "tree",
@@ -114,6 +125,8 @@ def filesystem_help(
     compact_pages=False,
     filtered_stats=False,
     predicate_runs=False,
+    rolling_windows=False,
+    sampling_cadence=False,
 ):
     """Return the complete model-facing contract for the typed FS tool."""
     if compact_pages and not structured_pages:
@@ -156,13 +169,28 @@ This ablation mode does not bound model-facing CSV or provide next_offset; large
         if predicate_runs
         else ""
     )
+    cadence_contract = (
+        "- cadence: observed timestamps per entity after time/TAG filters; requires measurement. "
+        "Returns counts, bounds, min/max adjacent delta_ms and cadence_ms (at least three timestamps, all deltas equal).\n"
+        if sampling_cadence
+        else ""
+    )
+    rolling_contract = (
+        "- rolling: complete windows per entity on a regular sample grid. Supply measurement, "
+        "widthMs, cadenceMs and metric (avg, range or var_samp). strideSamples defaults to 1. "
+        "NULL, nonfinite values or gaps split the grid. Returns first_time, last_time, "
+        "sample_count and score. order=time streams by completion; asc/desc ranks per entity, "
+        "earliest start breaks ties, top defaults to 1 (1..500). Accepts time/TAG filters and paging."
+        if rolling_windows
+        else ""
+    )
     return f"""IoTDB controlled filesystem interface
 
 Fixed object path: {path}
 Output format: csv
 
 Parameters:
-- command (required enum): help, ls, schema, meta, cat, head, tail, count, stats, stat, file{", runs" if predicate_runs else ""}
+- command (required enum): help, ls, schema, meta, cat, head, tail, count, stats, stat, file{", runs" if predicate_runs else ""}{", cadence" if sampling_cadence else ""}{", rolling" if rolling_windows else ""}
 - startMs (optional integer): inclusive UTC epoch-millisecond lower bound; {stats_filter_scope} only; omitted means no lower bound
 - endMs (optional integer): inclusive UTC epoch-millisecond upper bound; {stats_filter_scope} only; omitted means no upper bound
 - measurement (optional string): one FIELD measurement identifier; schema/count/stats/cat/head only; omitted means all applicable columns
@@ -171,7 +199,7 @@ Parameters:
 - tagName (optional string): TAG column identifier; {stats_filter_scope} only and requires tagOperator
 - tagOperator (optional enum): eq, neq, regexp, is-null, not-null; {stats_filter_scope} only and requires tagName
 - tagValue (optional string): required for eq/neq/regexp and forbidden for is-null/not-null
-{stats_parameters}{runs_contract}
+{stats_parameters}{runs_contract}{cadence_contract}{rolling_contract}
 
 Command behavior:
 - help: return this complete contract without starting the IoTDB CLI; no optional parameters
@@ -199,6 +227,8 @@ def build_typed_filesystem_command(
     max_limit=MAX_PAGE_LIMIT,
     filtered_stats=False,
     predicate_runs=False,
+    rolling_windows=False,
+    sampling_cadence=False,
 ):
     """Validate typed FS arguments and render one deterministic CLI command."""
     if not isinstance(parameters, dict):
@@ -216,6 +246,8 @@ def build_typed_filesystem_command(
     }
     if filtered_stats:
         allowed_keys.add("aggregates")
+    if rolling_windows:
+        allowed_keys.update(ROLLING_FLAGS)
     if predicate_runs:
         allowed_keys.update({"op", "threshold"})
     unknown = set(parameters) - allowed_keys
@@ -225,7 +257,9 @@ def build_typed_filesystem_command(
         )
     command = parameters.get("command")
     runs = predicate_runs and command == "runs"
-    if not runs and command not in TYPED_FS_COMMANDS:
+    rolling = rolling_windows and command == "rolling"
+    cadence = sampling_cadence and command == "cadence"
+    if not cadence and not rolling and not runs and command not in TYPED_FS_COMMANDS:
         raise ValueError("filesystem command is not in the allowed enum")
     path = validate_filesystem_path(path, database)
     optional = {key for key in parameters if key != "command"}
@@ -240,6 +274,13 @@ def build_typed_filesystem_command(
         "limit": (1, max_limit),
         "offset": (0, None),
     }
+    if rolling:
+        integer_parameters.update(
+            widthMs=(1, 2**63 - 1),
+            cadenceMs=(1, 2**63 - 1),
+            strideSamples=(1, 2**31 - 1),
+            top=(1, 500),
+        )
     for name, bounds in integer_parameters.items():
         if name not in parameters:
             continue
@@ -285,7 +326,9 @@ def build_typed_filesystem_command(
                 "aggregates must be a nonempty unique array of allowed aggregate names"
             )
 
-    filter_commands = TYPED_FS_FILTER_COMMANDS | ({"stats"} if filtered_stats else set())
+    filter_commands = TYPED_FS_FILTER_COMMANDS | (
+        {"stats"} if filtered_stats else set()
+    )
     applicability = {
         "startMs": filter_commands,
         "endMs": filter_commands,
@@ -322,6 +365,50 @@ def build_typed_filesystem_command(
             raise ValueError(
                 "runs requires measurement, a numeric comparison op and a finite decimal threshold string"
             )
+    if rolling:
+        for key in (
+            "measurement",
+            "limit",
+            "offset",
+            "startMs",
+            "endMs",
+            "tagName",
+            "tagOperator",
+            "tagValue",
+            *ROLLING_FLAGS,
+        ):
+            applicability[key] = applicability.get(key, set()) | {"rolling"}
+        if not {"measurement", "widthMs", "cadenceMs", "metric"}.issubset(parameters):
+            raise ValueError(
+                "rolling requires measurement, widthMs, cadenceMs and metric"
+            )
+        count, remainder = divmod(parameters["widthMs"], parameters["cadenceMs"])
+        if (
+            remainder
+            or count > 2**31 - 1
+            or (parameters["metric"] == "var_samp" and count < 2)
+        ):
+            raise ValueError("rolling width must span a whole supported sample count")
+        if parameters["metric"] not in ("avg", "range", "var_samp") or parameters.get(
+            "order", "time"
+        ) not in ("time", "asc", "desc"):
+            raise ValueError("unknown rolling metric or order")
+        if "top" in parameters and parameters.get("order", "time") == "time":
+            raise ValueError("top requires asc or desc order")
+    if cadence:
+        if "measurement" not in parameters:
+            raise ValueError("cadence requires measurement")
+        for name in (
+            "measurement",
+            "startMs",
+            "endMs",
+            "tagName",
+            "tagOperator",
+            "tagValue",
+            "limit",
+            "offset",
+        ):
+            applicability[name] = applicability[name] | {"cadence"}
     unsupported = {
         name for name in optional if command not in applicability.get(name, set())
     }
@@ -341,14 +428,25 @@ def build_typed_filesystem_command(
             raise ValueError("tagValue is forbidden for is-null and not-null")
 
     tokens = [command]
+    if rolling:
+        for key, flag in ROLLING_FLAGS.items():
+            if key in parameters:
+                tokens.extend([flag, str(parameters[key])])
     if command in {"ls", "schema", "meta", "cat", "head", "count", "stats"}:
         tokens.extend(["--format", "csv"])
-    if command in {"tail", "runs"}:
+    if command in {"tail", "runs", "rolling", "cadence"}:
         tokens.extend(["--format", "csv"])
     if "measurement" in parameters:
-        tokens.extend(["--field" if runs else "--measurements", parameters["measurement"]])
+        tokens.extend(
+            [
+                "--field" if runs or rolling or cadence else "--measurements",
+                parameters["measurement"],
+            ]
+        )
     if runs:
-        tokens.extend(["--op", parameters["op"], "--threshold", parameters["threshold"]])
+        tokens.extend(
+            ["--op", parameters["op"], "--threshold", parameters["threshold"]]
+        )
     if "startMs" in parameters:
         tokens.extend(["--start", str(parameters["startMs"])])
     if "endMs" in parameters:
@@ -429,8 +527,42 @@ def validate_command(command, arm, database):
                 "--tag-match",
                 "--tag-filter",
             },
-            "runs": {"-f", "--format", "--field", "--op", "--threshold", "--limit", "--offset",
-                     "--start", "--end", "--tag-filter", "--tag-match"},
+            "cadence": {
+                "-f",
+                "--format",
+                "--field",
+                "--limit",
+                "--offset",
+                "--start",
+                "--end",
+                "--tag-filter",
+                "--tag-match",
+            },
+            "rolling": {
+                "-f",
+                "--format",
+                "--field",
+                "--limit",
+                "--offset",
+                "--start",
+                "--end",
+                "--tag-filter",
+                "--tag-match",
+                *ROLLING_FLAGS.values(),
+            },
+            "runs": {
+                "-f",
+                "--format",
+                "--field",
+                "--op",
+                "--threshold",
+                "--limit",
+                "--offset",
+                "--start",
+                "--end",
+                "--tag-filter",
+                "--tag-match",
+            },
             "head": {
                 "-f",
                 "--format",

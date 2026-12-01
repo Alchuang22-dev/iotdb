@@ -162,6 +162,8 @@ export async function apply(ctx, rawConfig = {}) {
     filesystemPath: rawConfig.filesystemPath,
     structuredPages: booleanConfig(rawConfig, "structuredPages", true),
     compactPages: booleanConfig(rawConfig, "compactPages", false),
+    samplingCadence: booleanConfig(rawConfig, "samplingCadence", false),
+    rollingWindows: booleanConfig(rawConfig, "rollingWindows", false),
     predicateRuns: booleanConfig(rawConfig, "predicateRuns", false),
     filteredStats: booleanConfig(rawConfig, "filteredStats", false),
     runner: requiredString(rawConfig, "runner"),
@@ -210,7 +212,7 @@ export async function apply(ctx, rawConfig = {}) {
     : {
         command: {
           type: "string",
-          enum: config.predicateRuns ? [...FS_COMMANDS, "runs"] : FS_COMMANDS,
+          enum: [...FS_COMMANDS, ...(config.predicateRuns ? ["runs"] : []), ...(config.rollingWindows ? ["rolling"] : []), ...(config.samplingCadence ? ["cadence"] : [])],
           required: true,
           description:
             "Read-only operation. Use help with no other parameters to receive the complete contract.",
@@ -256,6 +258,19 @@ export async function apply(ctx, rawConfig = {}) {
           description: "TAG predicate value for eq, neq, or regexp.",
         },
       };
+  if (!sql && config.rollingWindows) {
+    Object.assign(parameters, {
+      widthMs: { type: "integer", description: "Duration of a complete rolling window in milliseconds; requires measurement, cadenceMs and metric." },
+      cadenceMs: { type: "integer", description: `Sampling period in milliseconds.${config.samplingCadence ? " The cadence command measures it per entity within the requested scope." : ""} Windows contain widthMs/cadenceMs consecutive finite observations. Gaps break windows.` },
+      strideSamples: { type: "integer", description: "Advance by this many samples within each continuous series; default 1." },
+      metric: { type: "string", enum: ["avg", "range", "var_samp"], description: "Rolling statistic, returned with first_time, last_time and sample_count." },
+      order: { type: "string", enum: ["time", "asc", "desc"], description: "Rolling result order: chronological (default), or rank per TAG tuple by score. Ties use earliest start." },
+      top: { type: "integer", description: "For ranked rolling output only, keep 1..500 windows per entity (default 1)." },
+    });
+    for (const key of ["measurement", "startMs", "endMs", "tagName", "offset", "limit"]) {
+      parameters[key].description += config.samplingCadence ? " Also supported by rolling and cadence." : " Also supported by rolling.";
+    }
+  }
   if (!sql && config.predicateRuns) {
     parameters.op = {
       type: "string", enum: ["gt", "ge", "lt", "le", "eq", "ne"],
@@ -331,6 +346,7 @@ export async function apply(ctx, rawConfig = {}) {
                       oneOf: [{ type: "integer" }, { type: "null" }],
                       required: true,
                     },
+                    ...(config.samplingCadence ? { cadence_diagnostic: { type: "string" } } : {}),
                     null_value: { type: "string", required: true },
                   },
                 },
@@ -405,6 +421,8 @@ export async function apply(ctx, rawConfig = {}) {
                 structuredPages: config.structuredPages,
                 compactPages: config.compactPages,
                 filteredStats: config.filteredStats,
+                ...(config.samplingCadence ? { samplingCadence: true } : {}),
+                ...(config.rollingWindows ? { rollingWindows: true } : {}),
                 ...(config.predicateRuns ? { predicateRuns: true } : {}),
                 parameters: args,
               }),

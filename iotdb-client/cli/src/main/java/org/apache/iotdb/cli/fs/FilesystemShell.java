@@ -86,6 +86,8 @@ public class FilesystemShell {
           "schema",
           "stats",
           "gaps",
+          "cadence",
+          "rolling",
           "runs",
           "sessions",
           "extreme",
@@ -186,6 +188,8 @@ public class FilesystemShell {
             reductionRead.getFormat());
         return true;
       case GAPS:
+      case CADENCE:
+      case ROLLING:
       case RUNS:
       case SESSIONS:
       case EXTREME:

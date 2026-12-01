@@ -124,6 +124,18 @@ def read_session_log(path):
     return header, events
 
 
+def _is_fs_entry(data):
+    if data.get("usage"):
+        return False
+    blocks = (data.get("message") or {}).get("content") or []
+    blocks = [block for block in blocks if block.get("type") != "reasoning"]
+    return len(blocks) == 1 and (
+        blocks[0].get("type") == "tool-call"
+        and blocks[0].get("name") == "iotdb_fs"
+        and str(blocks[0].get("id", "")).startswith("fs_entry_")
+    )
+
+
 def _result_call_id(data):
     message = data.get("message")
     source = message.get("source") if isinstance(message, dict) else None
@@ -172,6 +184,7 @@ def collect_session_metrics(header, events, task_wall_ms):
     retries = []
     retry_started = 0
     retry_delay_ms = 0.0
+    harness_steps = 0
     model_responses = assistant_attempts = 0
     request_context = None
     request_tool_sets = []
@@ -235,6 +248,11 @@ def collect_session_metrics(header, events, task_wall_ms):
             ):
                 open_step["first"] = _first_token_time(data.get("stream"))
         elif kind == "assistant/message":
+            # The FS entry plugin uses a reserved call ID and emits no provider usage.
+            if _is_fs_entry(data):
+                harness_steps += 1
+                open_step = None
+                continue
             model_responses += 1
             if (
                 open_step
@@ -404,7 +422,8 @@ def collect_session_metrics(header, events, task_wall_ms):
         "request_tool_sets": request_tool_sets,
         "unmatched_tool_calls": unmatched_calls + len(tools),
         "unmatched_tool_results": unmatched_results,
-        "model_requests": model_request_starts + retry_started,
+        "model_requests": model_request_starts + retry_started - harness_steps,
+        "fs_entry_steps": harness_steps,
         "model_responses": model_responses,
         "assistant_attempts": assistant_attempts,
         "retry_count": len(retries),
@@ -467,6 +486,8 @@ def _public_event(event):
     if event.get("type") in {"assistant/message", "assistant/attempt"}:
         if _usage(event) is not None:
             public["usage"] = _usage(event)
+    elif event.get("type") == "tool/call" and str(data.get("callId", "")).startswith("fs_entry_"):
+        public["origin"] = "session-entry"
     elif event.get("type") == "tool/result":
         public.update(callId=_result_call_id(data), isError=_result_is_error(data))
         meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
@@ -532,11 +553,20 @@ class DshClient:
         prompt_path.write_text(prompt, encoding="utf-8")
         prompt_path.chmod(0o600)
         trial_patch = task_dir / "dsh-metrics.patch.yml"
+        fs_entry = (environment or {}).get("EXP_FS_SESSION_ENTRY")
+        entry_patch = ""
+        if fs_entry == "help" and (environment or {}).get("EXP_DSH_TOOL_MODE") == "filesystem":
+            plugin = Path(__file__).with_name("fs-session-entry.mjs").resolve()
+            entry_patch = (
+                "- insert:\n"
+                "    - id: iotdb-fs-session-entry\n"
+                f"      name: {json.dumps(str(plugin))}\n"
+            )
         trial_patch.write_text(
             "- id: session-persistence-jsonl\n"
             "  config:\n"
             f"    root: {json.dumps(str(session_root))}\n"
-            "    compression: none\n",
+            "    compression: none\n" + entry_patch,
             encoding="utf-8",
         )
         trial_patch.chmod(0o600)
@@ -689,6 +719,9 @@ def controlled_baseline(
     compact_pages=False,
     filtered_stats=False,
     predicate_runs=False,
+    rolling_windows=False,
+    sampling_cadence=False,
+    fs_session_entry="help",
 ):
     """Return the final baseline patch and process environment for one trial."""
     if arm not in {"sql", "filesystem"}:
@@ -700,6 +733,12 @@ def controlled_baseline(
             raise ValueError("structured_pages must be a boolean")
         if type(compact_pages) is not bool:
             raise ValueError("compact_pages must be a boolean")
+        if type(sampling_cadence) is not bool or (sampling_cadence and not rolling_windows):
+            raise ValueError("sampling_cadence requires rolling windows")
+        if type(rolling_windows) is not bool or (
+            rolling_windows and not structured_pages
+        ):
+            raise ValueError("rolling_windows requires structured pages")
         if type(predicate_runs) is not bool or (predicate_runs and not structured_pages):
             raise ValueError("predicate_runs requires a boolean and structured pages")
         if type(filtered_stats) is not bool:
@@ -749,9 +788,14 @@ def controlled_baseline(
         }
     )
     if arm == "filesystem":
+        if fs_session_entry not in {"help", "free"}:
+            raise ValueError("fs_session_entry must be help or free")
+        environment["EXP_FS_SESSION_ENTRY"] = fs_session_entry
         environment["EXP_TASK_FS_PATH"] = filesystem_path
         environment["EXP_FS_STRUCTURED_PAGES"] = str(structured_pages).lower()
         environment["EXP_FS_COMPACT_PAGES"] = str(compact_pages).lower()
+        environment["EXP_FS_SAMPLING_CADENCE"] = str(sampling_cadence).lower()
+        environment["EXP_FS_ROLLING_WINDOWS"] = str(rolling_windows).lower()
         environment["EXP_FS_PREDICATE_RUNS"] = str(predicate_runs).lower()
         environment["EXP_FS_FILTERED_STATS"] = str(filtered_stats).lower()
     return source_dir / "dsh-baseline.patch.yml", environment

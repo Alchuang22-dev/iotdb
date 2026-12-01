@@ -27,6 +27,7 @@ import math
 from pathlib import Path
 import re
 import sys
+import time
 
 from tool_adapter import (
     DEFAULT_PAGE_LIMIT,
@@ -44,7 +45,7 @@ DATABASE_NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*\Z")
 MAX_REQUEST_BYTES = 32768
 MAX_PAGE_RENDER_BYTES = 40000
 MAX_PAGE_SOURCE_BYTES = 8 * 1024 * 1024
-PAGE_COMMANDS = {"cat", "head", "tail", "runs"}
+PAGE_COMMANDS = {"cat", "head", "tail", "runs", "rolling", "cadence"}
 INTEGER_CELL = re.compile(r"[+-]?[0-9]+\Z")
 NUMBER_CELL = re.compile(
     r"[+-]?(?:(?:[0-9]+(?:\.[0-9]*)?)|(?:\.[0-9]+))(?:[eE][+-]?[0-9]+)?\Z"
@@ -97,17 +98,27 @@ def _compact_cell(column, value, measurement):
 
 def _structured_page(parameters, output_dir, compact=False):
     columns, fetched_rows = _read_csv_rows(output_dir)
-    if parameters["command"] == "runs":
+    if parameters["command"] in {"runs", "rolling", "cadence"}:
         # The controlled path and field are already bound. Keep entity keys and exact integer cells.
         indices = [
             i
             for i, name in enumerate(columns)
             if name.startswith("tag.")
-            or name in {"first_time", "last_time", "sample_count"}
+            or name
+            in {
+                "first_time",
+                "last_time",
+                "sample_count",
+                "score",
+                "finite_count",
+                "min_delta_ms",
+                "max_delta_ms",
+                "cadence_ms",
+            }
         ]
         columns = [columns[i] for i in indices]
         fetched_rows = [[row[i] for i in indices] for row in fetched_rows]
-    if compact and parameters["command"] != "runs":
+    if compact and parameters["command"] not in {"runs", "rolling", "cadence"}:
         measurement = parameters.get("measurement")
         fetched_rows = [
             [
@@ -123,7 +134,9 @@ def _structured_page(parameters, output_dir, compact=False):
     rows = fetched_rows[:requested_limit]
 
     def make_page(selected):
-        has_more = command in {"cat", "head", "runs"} and len(fetched_rows) > len(selected)
+        has_more = command in {"cat", "head", "runs", "rolling", "cadence"} and len(
+            fetched_rows
+        ) > len(selected)
         return {
             "columns": columns,
             "rows": selected,
@@ -150,6 +163,72 @@ def _structured_page(parameters, output_dir, compact=False):
     return page
 
 
+def _empty_rolling_diagnostic(
+    parameters, executable, path, database, output_dir, remaining
+):
+    """Profile only the first empty page, under the original command deadline."""
+    if remaining < 0.1:
+        return "Sampling profile unavailable within this call budget.", 0.0
+    scope = {
+        key: parameters[key]
+        for key in (
+            "measurement",
+            "startMs",
+            "endMs",
+            "tagName",
+            "tagOperator",
+            "tagValue",
+        )
+        if key in parameters
+    }
+    command = build_typed_filesystem_command(
+        dict(scope, command="cadence", limit=2), path, database, sampling_cadence=True
+    )
+    directory = output_dir / "cadence-diagnostic"
+    result, timing = run_process(
+        [executable, "-disableISO8601", "-e", command],
+        directory,
+        timeout=remaining,
+        extra_environment=("IOTDB_USERNAME", "IOTDB_PASSWORD"),
+    )
+    elapsed = timing["cli_process_ms"]
+    if result["error_kind"]:
+        return "Sampling profile unavailable: " + result["error_kind"], elapsed
+    try:
+        columns, rows = _read_csv_rows(directory)
+    except (OSError, ValueError, csv.Error):
+        return "Sampling profile unavailable: unreadable result.", elapsed
+    fields = {
+        "sample_count",
+        "finite_count",
+        "min_delta_ms",
+        "max_delta_ms",
+        "cadence_ms",
+    }
+    if not fields.issubset(columns):
+        return "Sampling profile unavailable: incomplete result.", elapsed
+    if not rows:
+        return "No observations in the requested time/TAG scope.", elapsed
+    if len(rows) > 1:
+        return (
+            "Multiple entities matched. Read cadence with the same scope for per-entity intervals.",
+            elapsed,
+        )
+    row = dict(zip(columns, rows[0]))
+    requested = parameters["cadenceMs"]
+    summary = (
+        f"requested_ms={requested}, observations={row['sample_count']}, finite={row['finite_count']}, "
+        f"min_delta_ms={row['min_delta_ms']}, max_delta_ms={row['max_delta_ms']}."
+    )
+    if row["cadence_ms"] == r"\N":
+        reason = "No verified regular period."
+    elif row["cadence_ms"] != str(requested):
+        reason = f"Observed regular period is {row['cadence_ms']} ms."
+    else:
+        reason = "Observed period matches; no complete finite window."
+    return reason + " " + summary, elapsed
+
+
 def execute_request(request):
     common_keys = {
         "arm",
@@ -173,6 +252,10 @@ def execute_request(request):
             "filteredStats",
         }
     )
+    if arm == "filesystem" and "samplingCadence" in request:
+        expected_keys.add("samplingCadence")
+    if arm == "filesystem" and "rollingWindows" in request:
+        expected_keys.add("rollingWindows")
     if arm == "filesystem" and "predicateRuns" in request:
         expected_keys.add("predicateRuns")
     if set(request) != expected_keys:
@@ -207,17 +290,41 @@ def execute_request(request):
             raise ValueError("structuredPages must be a boolean")
         if type(compact_pages) is not bool:
             raise ValueError("compactPages must be a boolean")
+        rolling_windows = request.get("rollingWindows", False)
+        if type(rolling_windows) is not bool or (
+            rolling_windows and not structured_pages
+        ):
+            raise ValueError("rollingWindows requires a boolean and structured pages")
+        sampling_cadence = request.get("samplingCadence", False)
+        if type(sampling_cadence) is not bool or (
+            sampling_cadence and not rolling_windows
+        ):
+            raise ValueError("samplingCadence requires rollingWindows")
         predicate_runs = request.get("predicateRuns", False)
-        if type(predicate_runs) is not bool or (predicate_runs and not structured_pages):
+        if type(predicate_runs) is not bool or (
+            predicate_runs and not structured_pages
+        ):
             raise ValueError("predicateRuns requires a boolean and structured pages")
         if type(filtered_stats) is not bool:
             raise ValueError("filteredStats must be a boolean")
         if compact_pages and not structured_pages:
             raise ValueError("compactPages requires structuredPages")
         command = build_typed_filesystem_command(
-            parameters, fixed_path, database, filtered_stats=filtered_stats, predicate_runs=predicate_runs
+            parameters,
+            fixed_path,
+            database,
+            filtered_stats=filtered_stats,
+            predicate_runs=predicate_runs,
+            rolling_windows=rolling_windows,
+            sampling_cadence=sampling_cadence,
         )
-        if structured_pages and parameters["command"] in {"cat", "head", "runs"}:
+        if structured_pages and parameters["command"] in {
+            "cat",
+            "head",
+            "runs",
+            "rolling",
+            "cadence",
+        }:
             requested_limit = parameters.get("limit", DEFAULT_PAGE_LIMIT)
             fetch_parameters = dict(parameters, limit=requested_limit + 1)
             command = build_typed_filesystem_command(
@@ -227,6 +334,8 @@ def execute_request(request):
                 max_limit=MAX_PAGE_LIMIT + 1,
                 filtered_stats=filtered_stats,
                 predicate_runs=predicate_runs,
+                rolling_windows=rolling_windows,
+                sampling_cadence=sampling_cadence,
             )
         validation = {
             "kind": parameters["command"],
@@ -234,10 +343,17 @@ def execute_request(request):
             "fixedPath": fixed_path,
             "parameters": parameters,
         }
+    deadline = time.monotonic() + timeout
     output_dir = _artifact_directory(output_root, call_id)
     if command is None:
         help_text = filesystem_help(
-            fixed_path, structured_pages, compact_pages, filtered_stats, predicate_runs
+            fixed_path,
+            structured_pages,
+            compact_pages,
+            filtered_stats,
+            predicate_runs,
+            rolling_windows,
+            sampling_cadence,
         )
         stdout_path = output_dir / "stdout.txt"
         stderr_path = output_dir / "stderr.txt"
@@ -271,6 +387,22 @@ def execute_request(request):
         and result["error_kind"] is None
     ):
         page = _structured_page(parameters, output_dir, compact_pages)
+        if (
+            sampling_cadence
+            and parameters["command"] == "rolling"
+            and not page["rows"]
+            and page["offset"] == 0
+        ):
+            message, diagnostic_ms = _empty_rolling_diagnostic(
+                parameters,
+                executable,
+                fixed_path,
+                database,
+                output_dir,
+                deadline - time.monotonic(),
+            )
+            page["cadence_diagnostic"] = message
+            timing["cli_process_ms"] += diagnostic_ms
     result_kind = "page" if page is not None else "text"
     model_stdout = "" if page is not None else result["stdout"]
     model_truncated = False if page is not None else result["truncated"]

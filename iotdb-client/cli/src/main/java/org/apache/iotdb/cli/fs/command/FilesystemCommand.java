@@ -39,6 +39,8 @@ public class FilesystemCommand {
     WINDOWS,
     REDUCE,
     GAPS,
+    CADENCE,
+    ROLLING,
     RUNS,
     SESSIONS,
     EXTREME,

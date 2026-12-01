@@ -74,6 +74,101 @@ public class FsTemporalTest {
     return out;
   }
 
+  private List<SqlRow> rolling(List<SqlRow> rows, String flags) throws Exception {
+    return run(
+        Arrays.asList(new FsColumn("site", "TAG", "STRING"), new FsColumn("x", "FIELD", "DOUBLE")),
+        rows,
+        TemporalOptions.from(
+            FilesystemCommandParser.parse(
+                "rolling /db/t.csv --field x --width-ms 30 --cadence-ms 10 " + flags)));
+  }
+
+  @Test
+  public void cadenceUsesScopedObservedIntervalsAndSeparatesFiniteValues() throws Exception {
+    List<FsColumn> columns =
+        Arrays.asList(new FsColumn("site", "TAG", "STRING"), new FsColumn("x", "FIELD", "DOUBLE"));
+    List<SqlRow> input =
+        Arrays.asList(
+            SqlRow.of("time", "0", "site", "a", "x", "4"),
+            SqlRow.of("time", "0", "site", "b", "x", "1"),
+            SqlRow.of("time", "10", "site", "a", "x", null),
+            SqlRow.of("time", "10", "site", "b", "x", "1"),
+            SqlRow.of("time", "20", "site", "a", "x", "NaN"),
+            SqlRow.of("time", "30", "site", "b", "x", "1"),
+            SqlRow.of("time", "40", "site", "a", "x", "1"));
+    List<SqlRow> rows =
+        run(
+            columns,
+            input,
+            TemporalOptions.from(
+                FilesystemCommandParser.parse("cadence /db/t.csv --field x --end 30")));
+    assertEquals(2, rows.size());
+    SqlRow a = rows.get(0), b = rows.get(1);
+    assertEquals("3", a.get("sample_count"));
+    assertEquals("1", a.get("finite_count"));
+    assertEquals("10", a.get("cadence_ms"));
+    assertEquals("20", a.get("last_time"));
+    assertNull(b.get("cadence_ms"));
+    assertEquals("10", b.get("min_delta_ms"));
+    assertEquals("20", b.get("max_delta_ms"));
+  }
+
+  @Test
+  public void twoTimestampsAreInsufficientEvenWhenDeltaIsRepresentableExactly() throws Exception {
+    List<SqlRow> rows =
+        run(
+            schema,
+            Arrays.asList(
+                SqlRow.of("time", Long.toString(Long.MIN_VALUE), "x", "1"),
+                SqlRow.of("time", Long.toString(Long.MAX_VALUE), "x", "2")),
+            TemporalOptions.from(FilesystemCommandParser.parse("cadence /db/t.csv --field x")));
+    assertEquals("18446744073709551615", rows.get(0).get("min_delta_ms"));
+    assertNull(rows.get(0).get("cadence_ms"));
+  }
+
+  @Test
+  public void rollingSplitsAtMissingSamplesAndRestartsStridePerEntity() throws Exception {
+    List<SqlRow> input = new ArrayList<>();
+    for (int i = 0; i < 13; i++) {
+      if (i != 9)
+        input.add(
+            SqlRow.of(
+                "site",
+                "a",
+                "time",
+                String.valueOf(i * 10),
+                "x",
+                i == 4 ? null : String.valueOf(i)));
+      if (i < 4) input.add(SqlRow.of("site", "b", "time", String.valueOf(i * 10), "x", "1"));
+    }
+    List<String> actual = new ArrayList<>();
+    for (SqlRow row : rolling(input, "--metric avg --stride 2"))
+      actual.add(
+          String.join(
+              "/",
+              row.get("tag.site"),
+              row.get("first_time"),
+              row.get("last_time"),
+              row.get("score")));
+    assertEquals(Arrays.asList("a/0/20/1", "b/0/20/1", "a/50/70/6", "a/100/120/11"), actual);
+  }
+
+  @Test
+  public void rollingRanksTiesAndComputesExactVarianceAtLargeOffsets() throws Exception {
+    List<SqlRow> input = new ArrayList<>();
+    for (int i = 0; i < 6; i++)
+      input.add(
+          SqlRow.of("time", String.valueOf(i * 10), "x", String.valueOf(9007199254740992L + i)));
+    for (String metric : Arrays.asList("range", "var_samp")) {
+      List<SqlRow> out = rolling(input, "--metric " + metric + " --order desc --top 2");
+      assertEquals(2, out.size());
+      assertEquals("0", out.get(0).get("first_time"));
+      assertEquals("10", out.get(1).get("first_time"));
+      assertEquals("range".equals(metric) ? "2" : "1", out.get(1).get("score"));
+      assertEquals("3", out.get(1).get("sample_count"));
+    }
+  }
+
   @Test
   public void runsReturnExactBoundariesInStartOrderAcrossEntities() throws Exception {
     List<FsColumn> columns =

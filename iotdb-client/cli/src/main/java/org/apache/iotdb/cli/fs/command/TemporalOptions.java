@@ -27,6 +27,8 @@ import java.util.Locale;
 /** Explicit entity-local semantics shared by native temporal commands. */
 public final class TemporalOptions {
   public enum Mode {
+    CADENCE,
+    ROLLING,
     RUNS,
     GAPS,
     SESSIONS,
@@ -42,6 +44,7 @@ public final class TemporalOptions {
     NE
   }
 
+  private final RollingOptions rolling;
   private final Comparison comparison;
   private final BigDecimal threshold;
   private final Mode mode;
@@ -51,7 +54,7 @@ public final class TemporalOptions {
   private final long gap;
 
   public TemporalOptions(Mode mode, ReadOptions read, String field, String extremum, long gap) {
-    this(mode, read, field, extremum, gap, "", "");
+    this(mode, read, field, extremum, gap, "", "", null);
   }
 
   private TemporalOptions(
@@ -61,7 +64,10 @@ public final class TemporalOptions {
       String extremum,
       long gap,
       String op,
-      String bound) {
+      String bound,
+      RollingOptions rolling) {
+    if (mode == Mode.ROLLING && rolling == null) throw RollingOptions.invalid();
+    this.rolling = rolling;
     if (mode == Mode.RUNS) {
       try {
         comparison = Comparison.valueOf(op.toUpperCase(Locale.ROOT));
@@ -102,7 +108,8 @@ public final class TemporalOptions {
         command.optionValue("--mode", ""),
         gap,
         command.optionValue("--op", ""),
-        command.optionValue("--threshold", ""));
+        command.optionValue("--threshold", ""),
+        command.getType() == FilesystemCommand.Type.ROLLING ? new RollingOptions(command) : null);
   }
 
   public static IllegalArgumentException invalid() {
@@ -139,6 +146,10 @@ public final class TemporalOptions {
       default:
         throw invalidRuns();
     }
+  }
+
+  public RollingOptions getRolling() {
+    return rolling;
   }
 
   public Mode getMode() {

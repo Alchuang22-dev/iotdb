@@ -92,7 +92,7 @@ def load_inputs(sonar_root, equivalence_path, start, end):
 
 def render_prompt(task, record, arm, fs_output_mode="page"):
     database = record["database"]
-    interval_task = task["subtask"] == "Interval Discovery"
+    interval_task = task["subtask"] in {"Interval Discovery", "Sliding Window"}
     answer_contract = (
         "Return exactly one UTC interval as [YYYY-MM-DD HH:MM:SS, "
         "YYYY-MM-DD HH:MM:SS] and no explanation, Markdown, or JSON quotes."
@@ -134,7 +134,7 @@ are invalid. {sql_capabilities}
         )
     if fs_output_mode == "raw":
         output_instructions = """This is the typed-interface/raw-output ablation. Data reads return raw CSV. For cat/head, use an explicit limit and paginate by increasing offset by the number of returned data rows while keeping all filters unchanged. DSH may spill oversized raw results."""
-    elif fs_output_mode in {"compact", "runs"}:
+    elif fs_output_mode in {"compact", "runs", "rolling", "cadence"}:
         output_instructions = """Data reads return compact structured pages: time and numeric measurement cells use JSON numbers, TAG cells remain strings, and null uses JSON null. Continue with offset=next_offset and unchanged filters until next_offset is null."""
     elif fs_output_mode == "filtered-stats":
         if interval_task:
@@ -145,7 +145,7 @@ are invalid. {sql_capabilities}
         output_instructions = """Data reads return structured pages whose CSV cells are JSON strings; continue with offset=next_offset and unchanged filters until next_offset is null."""
     stats_limit = (
         ""
-        if fs_output_mode in {"filtered-stats", "runs"}
+        if fs_output_mode in {"filtered-stats", "runs", "rolling", "cadence"}
         else " stats and count operate on the whole object and do not accept time bounds."
     )
     return (
@@ -399,10 +399,19 @@ def main(argv=None):
     )
     parser.add_argument(
         "--fs-output-mode",
-        choices=("raw", "page", "compact", "filtered-stats", "runs"),
+        choices=(
+            "raw",
+            "page",
+            "compact",
+            "filtered-stats",
+            "runs",
+            "rolling",
+            "cadence",
+        ),
         default="page",
         help="filesystem output ablation; compact uses typed JSON page cells",
     )
+    parser.add_argument("--fs-session-entry", choices=("help", "free"), default="help")
     parser.add_argument("--timeout", type=float, default=120)
     args = parser.parse_args(argv)
     if args.start < 1 or args.end < args.start:
@@ -418,6 +427,7 @@ def main(argv=None):
         "created_at": datetime.now(timezone.utc).isoformat(),
         "source_range": [args.start, args.end],
         "fs_output_mode": args.fs_output_mode,
+        "fs_session_entry": args.fs_session_entry,
         "sql_dialect_patch": (
             {
                 "path": str(sql_dialect_patch),
@@ -475,9 +485,14 @@ def main(argv=None):
                 args.dsh,
                 filesystem_path=f"/{record['database']}/raw_data.csv",
                 structured_pages=args.fs_output_mode != "raw",
-                compact_pages=args.fs_output_mode in {"compact", "filtered-stats", "runs"},
-                filtered_stats=args.fs_output_mode in {"filtered-stats", "runs"},
-                predicate_runs=args.fs_output_mode == "runs",
+                compact_pages=args.fs_output_mode
+                in {"compact", "filtered-stats", "runs", "rolling", "cadence"},
+                filtered_stats=args.fs_output_mode
+                in {"filtered-stats", "runs", "rolling", "cadence"},
+                predicate_runs=args.fs_output_mode in {"runs", "rolling", "cadence"},
+                rolling_windows=args.fs_output_mode in {"rolling", "cadence"},
+                sampling_cadence=args.fs_output_mode == "cadence",
+                fs_session_entry=args.fs_session_entry,
             )
             expected_tool = "iotdb_sql" if arm == "sql" else "iotdb_fs"
             client = DshClient(

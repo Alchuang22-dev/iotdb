@@ -25,6 +25,7 @@ import unittest
 from dsh_client import (
     DshClient,
     collect_session_metrics,
+    controlled_baseline,
     enforce_tool_policy,
     read_session_log,
 )
@@ -35,6 +36,37 @@ def event(sequence, timestamp, kind, **data):
 
 
 class DshMetricsTest(unittest.TestCase):
+    def test_fs_entry_is_a_tool_call_with_no_model_request_or_usage(self):
+        call_id = "fs_entry_example"
+        msg = {"content": [
+            {"type": "reasoning", "text": " "},
+            {"type": "tool-call", "name": "iotdb_fs", "id": call_id},
+        ]}
+        events = [
+            event(1, 1, "step/start", turn=1, step=1),
+            event(2, 4, "assistant/message", turn=1, step=1, message=msg),
+            event(3, 5, "tool/call", turn=1, step=1, callId=call_id, name="iotdb_fs"),
+            event(4, 12, "tool/result", message={"source": {"callId": call_id}}),
+            event(5, 13, "step/end", turn=1, step=1),
+            event(6, 14, "step/start", turn=1, step=2),
+            event(7, 29, "assistant/message", turn=1, step=2, usage={"totalTokens": 20}),
+        ]
+        metrics = collect_session_metrics({"id": "test"}, events, 30)
+        self.assertEqual(metrics["tool_attempts"], 1)
+        self.assertEqual(metrics["tool_wall_ms"], 7)
+        self.assertEqual(metrics["fs_entry_steps"], 1)
+        self.assertEqual(metrics["model_requests"], 1)
+        self.assertEqual(metrics["model_responses"], 1)
+        self.assertEqual(metrics["model_api_ms"], 15)
+        self.assertEqual(metrics["usage"]["totalTokens"], 20)
+
+    def test_controlled_fs_entry_is_default_and_can_be_ablated(self):
+        args = ("filesystem", "example", "/tmp/trial", "/tmp/example/bin/dsh")
+        _, env = controlled_baseline(*args)
+        self.assertEqual(env["EXP_FS_SESSION_ENTRY"], "help")
+        _, env = controlled_baseline(*args, fs_session_entry="free")
+        self.assertEqual(env["EXP_FS_SESSION_ENTRY"], "free")
+
     def test_collects_timing_usage_tools_and_retries(self):
         header = {"type": "session", "version": 3, "id": "session-test"}
         events = [

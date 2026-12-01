@@ -166,6 +166,8 @@ public class FilesystemCommandParser {
         else WindowGrid.from(reduction);
         return reduction;
       case GAPS:
+      case CADENCE:
+      case ROLLING:
       case RUNS:
       case SESSIONS:
       case EXTREME:
@@ -811,10 +813,16 @@ public class FilesystemCommandParser {
                           "--tag-match")
                       .contains(flag));
         case "gaps":
+        case "cadence":
+        case "rolling":
         case "runs":
         case "sessions":
         case "extreme":
           return "--field".equals(flag)
+              || ("rolling".equals(command)
+                  && java.util.Arrays.asList(
+                          "--width-ms", "--cadence-ms", "--stride", "--metric", "--order", "--top")
+                      .contains(flag))
               || ("runs".equals(command) && ("--op".equals(flag) || "--threshold".equals(flag)))
               || ("sessions".equals(command) && "--gap-ms".equals(flag))
               || ("extreme".equals(command)

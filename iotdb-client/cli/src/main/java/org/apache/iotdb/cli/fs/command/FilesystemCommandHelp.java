@@ -93,6 +93,25 @@ public final class FilesystemCommandHelp {
         FsHelpMessages.GAPS,
         "gaps /root/db/device --field value --windows 0:3599999,3600000:7199999 -f ndjson");
     add(
+        "cadence",
+        "cadence path --field field [-n count] " + TEMPORAL_READ,
+        new String[] {
+          FsTemporalMessages.MESSAGE_READ_OBSERVED_SAMPLING_INTERVALS_PER_ENTITY_33C736E6,
+          FsTemporalMessages
+              .MESSAGE_A_REGULAR_CADENCE_REQUIRES_AT_LEAST_THREE_TIMESTAMPS_WITH_EQUAL_ADJACENT_INTERVALS_IN_THE_SELECTED_SCOPE_REPORT_ROW_AND_FINITE_VALUE_COUNTS_ENDPOINTS_AND_INTERVAL_BOUNDS_8FBE68C4
+        },
+        "cadence /db1/table1.csv --field temperature -f csv");
+    add(
+        "rolling",
+        "rolling path --field field --width-ms duration --cadence-ms period --metric avg|range|var_samp [--stride samples] [--order time|asc|desc] [--top count] "
+            + TEMPORAL_READ,
+        new String[] {
+          FsTemporalMessages.MESSAGE_READ_COMPLETE_REGULARLY_SAMPLED_WINDOWS_PER_ENTITY_6F0343F3,
+          FsTemporalMessages
+              .MESSAGE_ADVANCE_BY_STRIDE_SAMPLES_WITHIN_EACH_CONTIGUOUS_RUN_MISSING_OR_NONFINITE_VALUES_BREAK_WINDOWS_RETURN_OBSERVED_ENDPOINTS_SAMPLE_COUNT_AND_SCORE_RANKED_TIES_USE_EARLIEST_START_9BB82871
+        },
+        "rolling /db1/table1.csv --field temperature --width-ms 60000 --cadence-ms 1000 --metric avg --order desc --top 3 -f csv");
+    add(
         "runs",
         "runs path --field field --op gt|ge|lt|le|eq|ne --threshold number [-n count] "
             + TEMPORAL_READ,

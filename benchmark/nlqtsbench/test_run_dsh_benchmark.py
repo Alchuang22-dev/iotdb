@@ -96,6 +96,14 @@ class DshBenchmarkRunnerTest(unittest.TestCase):
             ["agent.yml", "baseline.yml"],
         )
 
+    def test_sliding_window_fs_arms_share_interval_delivery_contract(self):
+        task = dict(self.task, subtask="Sliding Window")
+        baseline = render_prompt(task, self.record, "filesystem", "runs")
+        candidate = render_prompt(task, self.record, "filesystem", "rolling")
+        self.assertEqual(baseline, candidate)
+        self.assertIn("exactly one UTC interval", candidate)
+        self.assertNotIn("single numeric value", candidate)
+
     def test_interval_prompts_keep_schema_but_not_oracle(self):
         task = {
             "id": "L1_T3_Interval_Discovery_00340",
