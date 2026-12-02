@@ -38,7 +38,7 @@ const FS_COMMANDS = [
   "file",
 ];
 const FS_TAG_OPERATORS = ["eq", "neq", "regexp", "is-null", "not-null"];
-const FS_AGGREGATES = ["count", "min", "max", "sum", "avg", "median"];
+const FS_AGGREGATES = ["count", "min", "max", "sum", "avg", "median", "min_at", "max_at"];
 const MAX_MODEL_OUTPUT_BYTES = 40000;
 
 function boundedText(value) {
@@ -272,6 +272,18 @@ export async function apply(ctx, rawConfig = {}) {
     }
   }
   if (!sql && config.predicateRuns) {
+    const runOrders = ["time_asc", "time_desc"];
+    const runOrderHelp = "Runs: sort complete runs by first_time, time_asc (default) or time_desc, before offset and limit.";
+    if (parameters.order) {
+      parameters.order.enum.push(...runOrders);
+      parameters.order.description += " " + runOrderHelp;
+    } else {
+      parameters.order = { type: "string", enum: runOrders, description: runOrderHelp };
+    }
+    parameters.neighbors = {
+      type: "string", enum: ["predecessor", "successor", "both"],
+      description: "Optional runs context: immediately adjacent same-entity observation before the run start or after its end. Returns time, value and scope (inside, outside, missing).",
+    };
     parameters.op = {
       type: "string", enum: ["gt", "ge", "lt", "le", "eq", "ne"],
       description: "Numeric comparison for runs. Requires measurement and threshold.",
@@ -288,7 +300,7 @@ export async function apply(ctx, rawConfig = {}) {
       type: "array",
       items: { type: "string", enum: FS_AGGREGATES },
       description:
-        "One or more controlled statistics to compute after applying filters; stats only. Use min and max together for a range.",
+        "One or more controlled statistics to compute after applying filters; stats only. Use min and max together for a range. min_at/max_at return the earliest sample time at that extreme (UTC epoch ms).",
     };
   }
   let callCount = 0;
@@ -347,6 +359,7 @@ export async function apply(ctx, rawConfig = {}) {
                       required: true,
                     },
                     ...(config.samplingCadence ? { cadence_diagnostic: { type: "string" } } : {}),
+                    ...(config.rollingWindows ? { ranking: { type: "string" } } : {}),
                     null_value: { type: "string", required: true },
                   },
                 },

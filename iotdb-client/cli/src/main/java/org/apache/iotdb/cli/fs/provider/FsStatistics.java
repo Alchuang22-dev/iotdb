@@ -109,7 +109,8 @@ final class FsStatistics {
     List<Accumulator> accumulators = new ArrayList<>();
     try {
       for (int i = 0; i < Math.max(1, windows.size()); i++)
-        accumulators.add(new Accumulator(model, object, selected, count, median));
+        accumulators.add(
+            new Accumulator(model, object, selected, count, median, options.getAggregates()));
       scan.visit(
           row -> {
             if (!predicate.test(row)) return true;
@@ -167,11 +168,25 @@ final class FsStatistics {
     private final List<FsColumn> tags;
     private final boolean countOnly;
     private final boolean median;
+    private final boolean minAt;
+    private final boolean maxAt;
     private final Map<List<String>, Group> groups = new LinkedHashMap<>();
     private final Set<List<String>> entities = new LinkedHashSet<>();
 
     Accumulator(
         String model, String object, List<FsColumn> columns, boolean countOnly, boolean median) {
+      this(model, object, columns, countOnly, median, Collections.emptyList());
+    }
+
+    private Accumulator(
+        String model,
+        String object,
+        List<FsColumn> columns,
+        boolean countOnly,
+        boolean median,
+        List<String> aggregates) {
+      this.minAt = aggregates.contains("min_at");
+      this.maxAt = aggregates.contains("max_at");
       this.model = model;
       this.object = object;
       this.columns = columns;
@@ -190,7 +205,7 @@ final class FsStatistics {
       String time = value(row, "time");
       group.timeline.add(time, time);
       for (Map.Entry<String, ValueStats> entry : group.values.entrySet()) {
-        entry.getValue().add(value(row, entry.getKey()), time);
+        entry.getValue().add(value(row, entry.getKey()), time, minAt, maxAt);
       }
     }
 
@@ -257,6 +272,14 @@ final class FsStatistics {
             }
             for (String name : new String[] {"min", "max", "first", "last"}) {
               types.put(name, column.getDataType());
+            }
+            if (minAt) {
+              cells.put("min_at", statistic.minAt);
+              types.put("min_at", "INT64");
+            }
+            if (maxAt) {
+              cells.put("max_at", statistic.maxAt);
+              types.put("max_at", "INT64");
             }
             types.put("sum", statistic.sumDataType());
             types.put("avg", statistic.averageDataType());
@@ -326,6 +349,8 @@ final class FsStatistics {
     private String maxTime;
     private String min;
     private String max;
+    private String minAt;
+    private String maxAt;
     String first;
     String last;
     private BigInteger integerSum = BigInteger.ZERO;
@@ -340,6 +365,10 @@ final class FsStatistics {
     }
 
     void add(String value, String time) {
+      add(value, time, false, false);
+    }
+
+    private void add(String value, String time, boolean trackMinAt, boolean trackMaxAt) {
       if (value == null) {
         return;
       }
@@ -362,11 +391,19 @@ final class FsStatistics {
         last = value;
       }
       if (!"BOOLEAN".equals(type) && !"TEXT".equals(type)) {
-        if (min == null || compare(value, min) < 0) {
+        int byMin = min == null ? -1 : compare(value, min);
+        int byMax = max == null ? 1 : compare(value, max);
+        if (byMin < 0) {
           min = value;
         }
-        if (max == null || compare(value, max) > 0) {
+        if (byMax > 0) {
           max = value;
+        }
+        if (trackMinAt && (byMin < 0 || (byMin == 0 && earlier(time, minAt)))) {
+          minAt = time;
+        }
+        if (trackMaxAt && (byMax > 0 || (byMax == 0 && earlier(time, maxAt)))) {
+          maxAt = time;
         }
       }
       if (numericValues != null) {
@@ -529,6 +566,10 @@ final class FsStatistics {
         }
       }
       return Integer.compare(a.length, b.length);
+    }
+
+    private static boolean earlier(String time, String previous) {
+      return time != null && (previous == null || compareTime(time, previous) < 0);
     }
 
     private static int compareTime(String left, String right) {

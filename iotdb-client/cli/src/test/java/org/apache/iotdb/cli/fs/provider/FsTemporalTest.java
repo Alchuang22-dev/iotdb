@@ -182,12 +182,12 @@ public class FsTemporalTest {
             SqlRow.of("time", "5", "site", "A", "x", "9007199254740993"),
             SqlRow.of("time", "6", "site", "A", "x", null),
             SqlRow.of("time", "7", "site", "A", "x", "9007199254740994"),
+            SqlRow.of("time", "7", "site", "C", "x", "9007199254740994"),
             SqlRow.of("time", "8", "site", "A", "x", "9007199254740994"));
-    TemporalOptions options =
-        TemporalOptions.from(
-            FilesystemCommandParser.parse(
-                "runs /d/t.csv --field x --op ge --threshold 9007199254740993 --start 1 --end 7"));
-    List<SqlRow> out = run(columns, rows, options);
+    String command =
+        "runs /d/t.csv --field x --op ge --threshold 9007199254740993 --start 1 --end 7";
+    List<SqlRow> out =
+        run(columns, rows, TemporalOptions.from(FilesystemCommandParser.parse(command)));
     List<String> summaries = new ArrayList<>();
     for (SqlRow row : out)
       summaries.add(
@@ -197,7 +197,93 @@ public class FsTemporalTest {
               row.get("first_time"),
               row.get("last_time"),
               row.get("sample_count")));
-    assertEquals(Arrays.asList("A/1/5/2", "B/2/2/1", "A/7/7/1"), summaries);
+    assertEquals(Arrays.asList("A/1/5/2", "B/2/2/1", "A/7/7/1", "C/7/7/1"), summaries);
+    List<SqlRow> asc =
+        run(
+            columns,
+            rows,
+            TemporalOptions.from(FilesystemCommandParser.parse(command + " --order time_asc")));
+    for (int i = 0; i < out.size(); i++) assertEquals(out.get(i).asMap(), asc.get(i).asMap());
+
+    Collections.reverse(out);
+    String desc = command + " --order time_desc";
+    assertRunPrefix(columns, rows, desc, out);
+    assertRunPrefix(columns, rows, desc + " --limit 1", out.subList(0, 1));
+    // The shell applies the offset to the provider's ordered prefix.
+    assertRunPrefix(columns, rows, desc + " --limit 1 --offset 1", out.subList(0, 2));
+  }
+
+  private void assertRunPrefix(
+      List<FsColumn> columns, List<SqlRow> rows, String command, List<SqlRow> expected)
+      throws Exception {
+    List<SqlRow> actual =
+        run(columns, rows, TemporalOptions.from(FilesystemCommandParser.parse(command)));
+    assertEquals(expected.size(), actual.size());
+    for (int i = 0; i < expected.size(); i++)
+      assertEquals(expected.get(i).asMap(), actual.get(i).asMap());
+  }
+
+  @Test
+  public void runsNeighborsRespectEntityBoundsOrderAndMissingValues() throws Exception {
+    List<FsColumn> columns =
+        Arrays.asList(new FsColumn("site", "TAG", "STRING"), new FsColumn("x", "FIELD", "INT64"));
+    List<SqlRow> rows =
+        Arrays.asList(
+            SqlRow.of("time", "0", "site", "A", "x", "9"),
+            SqlRow.of("time", "1", "site", "B", "x", "3"),
+            SqlRow.of("time", "2", "site", "A", "x", "5"),
+            SqlRow.of("time", "3", "site", "A", "x", null),
+            SqlRow.of("time", "3", "site", "B", "x", "1"),
+            SqlRow.of("time", "4", "site", "A", "x", "7"),
+            SqlRow.of("time", "6", "site", "A", "x", "8"));
+    String base = "runs /db/t.csv --field x --op gt --threshold 0 --start 1 --end 4";
+    List<SqlRow> spans =
+        run(
+            columns,
+            rows,
+            TemporalOptions.from(
+                FilesystemCommandParser.parse(base + " --neighbors both --order time_desc")));
+    assertEquals(3, spans.size());
+    SqlRow a = spans.get(0);
+    assertEquals("4", a.get("first_time"));
+    assertEquals("3", a.get("predecessor_time"));
+    assertNull(a.get("predecessor_value"));
+    assertEquals("inside", a.get("predecessor_scope"));
+    assertEquals("6", a.get("successor_time"));
+    assertEquals("8", a.get("successor_value"));
+    assertEquals("outside", a.get("successor_scope"));
+    SqlRow early = spans.get(1);
+    assertEquals("2", early.get("first_time"));
+    assertEquals("0", early.get("predecessor_time"));
+    assertEquals("outside", early.get("predecessor_scope"));
+    assertEquals("3", early.get("successor_time"));
+    assertEquals("inside", early.get("successor_scope"));
+    SqlRow b = spans.get(2);
+    assertEquals("B", b.get("tag.site"));
+    assertEquals("missing", b.get("predecessor_scope"));
+    assertEquals("missing", b.get("successor_scope"));
+    assertNull(b.get("successor_time"));
+    for (String side : Arrays.asList("predecessor", "successor")) {
+      List<SqlRow> single =
+          run(
+              columns,
+              rows,
+              TemporalOptions.from(FilesystemCommandParser.parse(base + " --neighbors " + side)));
+      assertEquals(3, single.size());
+      assertEquals("missing", single.get(0).get(side + "_scope"));
+      assertFalse(
+          single
+              .get(0)
+              .asMap()
+              .containsKey((side.equals("predecessor") ? "successor" : "predecessor") + "_scope"));
+    }
+  }
+
+  @Test(expected = IllegalArgumentException.class)
+  public void runsRejectsRollingScoreOrder() {
+    TemporalOptions.from(
+        FilesystemCommandParser.parse(
+            "runs /d/t.csv --field y --op gt --threshold 0 --order desc"));
   }
 
   @Test

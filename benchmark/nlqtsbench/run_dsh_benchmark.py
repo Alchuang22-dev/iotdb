@@ -23,6 +23,7 @@ import argparse
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -90,17 +91,15 @@ def load_inputs(sonar_root, equivalence_path, start, end):
     return selected
 
 
-def render_prompt(task, record, arm, fs_output_mode="page"):
+def public_task_prompt(task, record):
     database = record["database"]
-    interval_task = task["subtask"] in {"Interval Discovery", "Sliding Window"}
-    answer_contract = (
-        "Return exactly one UTC interval as [YYYY-MM-DD HH:MM:SS, "
-        "YYYY-MM-DD HH:MM:SS] and no explanation, Markdown, or JSON quotes."
-        if interval_task
-        else "Return exactly one numeric value with three digits after the decimal "
-        "point and no explanation, Markdown, or JSON."
-    )
-    common = f"""Solve this original NLQTSBench question:
+    if task["subtask"] == "Temporal Localization":
+        answer_contract = "Return exactly one UTC timestamp as YYYY-MM-DD HH:MM:SS and no explanation, Markdown, or JSON quotes."
+    elif task["subtask"] in {"Interval Discovery", "Sliding Window"}:
+        answer_contract = "Return exactly one UTC interval as [YYYY-MM-DD HH:MM:SS, YYYY-MM-DD HH:MM:SS] and no explanation, Markdown, or JSON quotes."
+    else:
+        answer_contract = "Return exactly one numeric value with three digits after the decimal point and no explanation, Markdown, or JSON."
+    return f"""Solve this original NLQTSBench question:
 {task['question']}
 
 The assigned database is {database}. It contains table raw_data with columns:
@@ -112,6 +111,12 @@ means that complete UTC calendar period. A date range includes the complete fina
 UTC day. Use only observations returned by your assigned IoTDB tool. Do not infer
 the answer from the task identifier. {answer_contract}
 """
+
+
+def render_prompt(task, record, arm, fs_output_mode="page"):
+    common = public_task_prompt(task, record)
+    database = record["database"]
+    interval_task = task["subtask"] in {"Interval Discovery", "Sliding Window"}
     if arm == "sql":
         sql_capabilities = (
             "IoTDB TABLE SQL supports nested SELECT statements, CASE expressions, "
@@ -119,6 +124,7 @@ the answer from the task identifier. {answer_contract}
             "ORDER BY, and LIMIT. Cast TIMESTAMP values to INT64 before subtracting "
             "them; direct TIMESTAMP subtraction is invalid."
             if interval_task
+            else "" if task["subtask"] == "Temporal Localization"
             else "Available exact aggregates include MIN, MAX, AVG, and "
             "PERCENTILE(value, 0.5) for median. ROUND accepts a numeric result and scale."
         )
@@ -134,7 +140,9 @@ are invalid. {sql_capabilities}
         )
     if fs_output_mode == "raw":
         output_instructions = """This is the typed-interface/raw-output ablation. Data reads return raw CSV. For cat/head, use an explicit limit and paginate by increasing offset by the number of returned data rows while keeping all filters unchanged. DSH may spill oversized raw results."""
-    elif fs_output_mode in {"compact", "runs", "rolling", "cadence"}:
+    elif fs_output_mode in {"compact", "runs", "rolling", "cadence"} or (
+        fs_output_mode == "filtered-stats" and task["subtask"] == "Temporal Localization"
+    ):
         output_instructions = """Data reads return compact structured pages: time and numeric measurement cells use JSON numbers, TAG cells remain strings, and null uses JSON null. Continue with offset=next_offset and unchanged filters until next_offset is null."""
     elif fs_output_mode == "filtered-stats":
         if interval_task:
@@ -186,8 +194,33 @@ def interval_iou(parsed, expected):
     return 1.0 if parsed == expected else 0.0
 
 
-def score(final_text, expected):
+def load_hit_scorer(sonar_root):
+    path = Path(sonar_root) / "sonar_ts" / "evaluator.py"
+    spec = importlib.util.spec_from_file_location("nlqts_evaluator", path)
+    evaluator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(evaluator)
+    return evaluator.score_hit
+
+
+def score(final_text, expected, *, hit_scorer=None):
     text = final_text.strip()
+    if hit_scorer is not None:
+        parsed = None
+        if re.fullmatch(TIMESTAMP, text):
+            try:
+                datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
+                parsed = text
+            except ValueError:
+                pass
+        correct = parsed is not None and parsed == expected
+        return {
+            "answer_status": ("invalid_format" if parsed is None else
+                              "correct" if correct else "wrong_answer"),
+            "parsed_answer": parsed,
+            "expected_answer": expected,
+            "official_score": hit_scorer(text, expected),
+            "correct": correct,
+        }
     if isinstance(expected, list):
         match = INTERVAL.fullmatch(text)
         expected_answer = [str(value) for value in expected]
@@ -423,6 +456,11 @@ def main(argv=None):
     output.mkdir(parents=True, exist_ok=False)
     output.chmod(0o700)
     selected = load_inputs(args.sonar_root, args.equivalence, args.start, args.end)
+    hit_scorer = (
+        load_hit_scorer(args.sonar_root)
+        if any(task.get("eval_metric") == "hit" for _, task, _ in selected)
+        else None
+    )
     public_manifest = {
         "created_at": datetime.now(timezone.utc).isoformat(),
         "source_range": [args.start, args.end],
@@ -466,6 +504,7 @@ def main(argv=None):
     private_write(output / "run.json", public_manifest)
     rows = []
     for source_index, task, record in selected:
+        task_hit = hit_scorer if task.get("eval_metric") == "hit" else None
         ordinal = source_index + 1
         arms = tuple(
             arm
@@ -510,14 +549,14 @@ def main(argv=None):
                     timeout=args.timeout,
                     environment=environment,
                 )
-                scored = score(result.get("final_text", ""), record["oracle_public"])
+                scored = score(result.get("final_text", ""), record["oracle_public"], hit_scorer=task_hit)
                 if result.get("status") != "completed" and scored["correct"]:
                     scored.update(
                         answer_status=result.get("status", "agent_error"), correct=False
                     )
             except Exception as exc:
                 result = {"status": "runner_error", "final_text": "", "error": str(exc)}
-                scored = score("", record["oracle_public"])
+                scored = score("", record["oracle_public"], hit_scorer=task_hit)
             row = trial_row(ordinal, source_index, task, arm, result, scored, trial_dir)
             rows.append(row)
             persist(output, rows)

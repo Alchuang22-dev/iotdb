@@ -25,7 +25,7 @@ public final class FsTemporalMessages {
   public static final String EXCEPTION_ANALYSIS_REQUIRES_STRICTLY_INCREASING_TIMESTAMPS_WITHIN_EACH_ENTITY_655D0DE5 = "分析要求每个实体内的时间戳严格递增。";
   public static final String EXCEPTION_RUNS_REQUIRES_A_NUMERIC_FIELD_A_FINITE_THRESHOLD_AND_AN_OPERATOR_GT_GE_LT_LE_EQ_OR_NE_30F990EF = "runs 需要数值字段、有限阈值及 gt、ge、lt、le、eq 或 ne 比较符。";
   public static final String MESSAGE_READ_CONSECUTIVE_MATCHING_OBSERVATIONS_PER_ENTITY_FA2A0460 = "按实体读取连续满足条件的观测段。";
-  public static final String MESSAGE_RETURN_FIRST_TIME_LAST_TIME_AND_SAMPLE_COUNT_IN_START_TIME_ORDER_FALSE_NULL_OR_NONFINITE_VALUES_BREAK_A_RUN_ELAPSED_TIME_ALONE_DOES_NOT_INCLUSIVE_TIME_BOUNDS_CLIP_RUNS_OFFSET_AND_LIMIT_COUNT_RUNS_164759C4 = "按首时刻返回 first_time、last_time 和 sample_count。条件为假、NULL 或非有限值均切断连续段。单纯时间间隔不切段。时间上下界均包含，段被裁剪到该范围。offset 与 limit 按段计数。";
+  public static final String MESSAGE_RETURN_FIRST_TIME_LAST_TIME_AND_SAMPLE_COUNT_FOR_EACH_RUN_FALSE_NULL_OR_NONFINITE_VALUES_BREAK_A_RUN_ELAPSED_TIME_ALONE_DOES_NOT_INCLUSIVE_TIME_BOUNDS_CLIP_RUNS_SORT_BY_FIRST_TIME_BEFORE_PAGINATION_TIME_ASC_DEFAULT_OR_TIME_DESC_REVERSE_INCLUDING_TIES_ENDPOINTS_REMAIN_CHRONOLOGICAL_NEIGHBORS_ARE_THE_SAME_ENTITY_S_IMMEDIATELY_ADJACENT_OBSERVATIONS_BEFORE_THE_CLIPPED_FIRST_SAMPLE_OR_AFTER_THE_CLIPPED_LAST_SAMPLE_EACH_REQUESTED_SIDE_RETURNS_TIME_VALUE_AND_SCOPE_INSIDE_OUTSIDE_OR_MISSING_4BD927A1 = "每段返回 first_time、last_time 和 sample_count。条件为假、NULL 或非有限值均切断连续段。单纯时间间隔不切段。时间上下界均包含，段被裁剪到该范围。分页前按 first_time 排序，可选 time_asc（默认）或 time_desc（含同起点的段一并反转）。段内首末时刻按时间先后表示。 相邻观测属于同一实体，分别紧邻裁剪后段首之前和段末之后。每个请求方向返回时刻、值和范围标记（inside、outside 或 missing）。";
   public static final String EXCEPTION_ROLLING_REQUIRES_POSITIVE_WIDTH_AND_CADENCE_IN_MILLISECONDS_AN_INTEGRAL_SAMPLE_COUNT_A_POSITIVE_STRIDE_AND_A_VALID_METRIC_AND_ORDER_RANKED_TOP_MUST_BE_1_TO_500_E6C115B8 =
       "rolling 要求窗口宽度与采样周期为正毫秒数、样本数为整数、滑动步长为正，并指定有效指标和顺序。排名数量须为 1 至 500。";
   public static final String MESSAGE_READ_COMPLETE_REGULARLY_SAMPLED_WINDOWS_PER_ENTITY_6F0343F3 =
@@ -36,4 +36,6 @@ public final class FsTemporalMessages {
       "按实体读取观测到的采样间隔。";
   public static final String MESSAGE_A_REGULAR_CADENCE_REQUIRES_AT_LEAST_THREE_TIMESTAMPS_WITH_EQUAL_ADJACENT_INTERVALS_IN_THE_SELECTED_SCOPE_REPORT_ROW_AND_FINITE_VALUE_COUNTS_ENDPOINTS_AND_INTERVAL_BOUNDS_8FBE68C4 =
       "在选定范围内至少有三个时间戳且相邻间隔一致时返回规则采样周期，同时报告行数、有限值数、首末时刻及间隔范围。";
+  public static final String EXCEPTION_RUNS_ORDER_MUST_BE_TIME_ASC_OR_TIME_DESC_6F3EF6D9 = "runs 排序必须为 time_asc 或 time_desc。";
+  public static final String EXCEPTION_RUNS_NEIGHBORS_MUST_BE_PREDECESSOR_SUCCESSOR_OR_BOTH_323AD63F = "runs 的 neighbors 必须为 predecessor、successor 或 both。";
 }

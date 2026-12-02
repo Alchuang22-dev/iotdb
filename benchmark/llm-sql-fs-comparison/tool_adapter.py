@@ -79,7 +79,7 @@ TYPED_FS_MEASUREMENT_COMMANDS = {
     *TYPED_FS_FILTER_COMMANDS,
 }
 TYPED_FS_TAG_OPERATORS = {"eq", "neq", "regexp", "is-null", "not-null"}
-TYPED_FS_AGGREGATES = {"count", "min", "max", "sum", "avg", "median"}
+TYPED_FS_AGGREGATES = {"count", "min", "max", "sum", "avg", "median", "min_at", "max_at"}
 FS_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*\Z")
 DEFAULT_PAGE_LIMIT = 200
 DEFAULT_TAIL_LIMIT = 10
@@ -148,7 +148,7 @@ This ablation mode does not bound model-facing CSV or provide next_offset; large
     )
     stats_filter_scope = "cat/head/stats" if filtered_stats else "cat/head"
     stats_parameters = (
-        "- aggregates (optional array): one or more of count, min, max, sum, avg, median; stats only\n"
+        "- aggregates (optional array): one or more of count, min, max, sum, avg, median, min_at, max_at; min_at/max_at return the earliest sample time at that extreme (UTC epoch ms); stats only\n"
         if filtered_stats
         else ""
     )
@@ -163,7 +163,8 @@ This ablation mode does not bound model-facing CSV or provide next_offset; large
   Supply measurement, op (gt, ge, lt, le, eq, ne) and threshold (finite decimal string).
   False, NULL and nonfinite samples break a run. Time gaps alone do not.
   Optional startMs/endMs (inclusive) and TAG filters select the input first.
-  Return each run in first_time order with first_time, last_time and sample_count.
+  Return first_time, last_time and sample_count. order=time_asc (default) or time_desc sorts complete runs by first_time before pagination.
+  Optional neighbors=predecessor|successor|both returns the immediately adjacent observation of the same entity before first_time or after last_time: epoch ms, value and scope (inside, outside or missing).
   limit and offset count runs. Use next_offset to continue structured pages.
 """
         if predicate_runs
@@ -249,7 +250,7 @@ def build_typed_filesystem_command(
     if rolling_windows:
         allowed_keys.update(ROLLING_FLAGS)
     if predicate_runs:
-        allowed_keys.update({"op", "threshold"})
+        allowed_keys.update({"op", "threshold", "order", "neighbors"})
     unknown = set(parameters) - allowed_keys
     if unknown:
         raise ValueError(
@@ -352,7 +353,17 @@ def build_typed_filesystem_command(
             "tagValue",
         ):
             applicability[key] = applicability[key] | {"runs"}
-        applicability.update(op={"runs"}, threshold={"runs"})
+        applicability.update(
+            op={"runs"}, threshold={"runs"}, order={"runs"}, neighbors={"runs"}
+        )
+        if "neighbors" in parameters and parameters["neighbors"] not in (
+            "predecessor",
+            "successor",
+            "both",
+        ):
+            raise ValueError("runs neighbors must be predecessor, successor, or both")
+        if parameters.get("order", "time_asc") not in ("time_asc", "time_desc"):
+            raise ValueError("runs order must be time_asc or time_desc")
         if (
             "measurement" not in parameters
             or parameters.get("op") not in ("gt", "ge", "lt", "le", "eq", "ne")
@@ -447,6 +458,10 @@ def build_typed_filesystem_command(
         tokens.extend(
             ["--op", parameters["op"], "--threshold", parameters["threshold"]]
         )
+    if runs and "neighbors" in parameters:
+        tokens.extend(["--neighbors", parameters["neighbors"]])
+    if runs and "order" in parameters:
+        tokens.extend(["--order", parameters["order"]])
     if "startMs" in parameters:
         tokens.extend(["--start", str(parameters["startMs"])])
     if "endMs" in parameters:
@@ -556,6 +571,8 @@ def validate_command(command, arm, database):
                 "--field",
                 "--op",
                 "--threshold",
+                "--order",
+                "--neighbors",
                 "--limit",
                 "--offset",
                 "--start",

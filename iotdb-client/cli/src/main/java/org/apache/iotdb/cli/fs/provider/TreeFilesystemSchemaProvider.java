@@ -265,6 +265,7 @@ public class TreeFilesystemSchemaProvider implements FilesystemSchemaProvider {
     }
     if (runs != null) {
       runs.sort(java.util.Comparator.comparingLong(row -> Long.parseLong(row.get("first_time"))));
+      if (options.isDescendingRuns()) Collections.reverse(runs);
       for (SqlRow row : runs) if (!visitor.visit(row)) break;
     }
   }

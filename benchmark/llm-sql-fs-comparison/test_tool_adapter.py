@@ -161,6 +161,18 @@ class CommandValidationTest(unittest.TestCase):
         )
         validate_command(command, "filesystem", DATABASE)
 
+    def test_runs_time_order_is_specific_to_runs(self):
+        args = dict(command="runs", measurement="temperature", op="gt", threshold="0")
+        for order in ("time_asc", "time_desc"):
+            command = build_typed_filesystem_command(
+                dict(args, order=order), PATH, DATABASE, predicate_runs=True
+            )
+            self.assertIn("--order " + order, command)
+            validate_command(command, "filesystem", DATABASE)
+        for invalid in (dict(args, order="desc"), dict(command="cat", order="time_desc")):
+            with self.assertRaises(ValueError):
+                build_typed_filesystem_command(invalid, PATH, DATABASE, predicate_runs=True)
+
     def test_typed_filesystem_parameters_reject_invalid_combinations(self):
         invalid = [
             {"command": "stats", "startMs": 0},
@@ -208,7 +220,7 @@ class CommandValidationTest(unittest.TestCase):
             "tagName": "device",
             "tagOperator": "eq",
             "tagValue": "device_2",
-            "aggregates": ["min", "max", "avg", "median"],
+            "aggregates": ["min", "max", "avg", "median", "min_at", "max_at"],
         }
         command = build_typed_filesystem_command(
             parameters, PATH, DATABASE, filtered_stats=True
@@ -217,7 +229,7 @@ class CommandValidationTest(unittest.TestCase):
             command,
             "stats --format csv --measurements temperature --start 1609459200000 "
             "--end 1640995199999 --tag-filter device eq device_2 --aggregates "
-            f"min,max,avg,median {PATH}",
+            f"min,max,avg,median,min_at,max_at {PATH}",
         )
         with self.assertRaises(ValueError):
             build_typed_filesystem_command(parameters, PATH, DATABASE)

@@ -35,6 +35,13 @@ public final class TemporalOptions {
     EXTREME
   }
 
+  private enum Neighbors {
+    NONE,
+    PREDECESSOR,
+    SUCCESSOR,
+    BOTH
+  }
+
   private enum Comparison {
     GT,
     GE,
@@ -44,6 +51,8 @@ public final class TemporalOptions {
     NE
   }
 
+  private final boolean descendingRuns;
+  private final Neighbors neighbors;
   private final RollingOptions rolling;
   private final Comparison comparison;
   private final BigDecimal threshold;
@@ -54,7 +63,7 @@ public final class TemporalOptions {
   private final long gap;
 
   public TemporalOptions(Mode mode, ReadOptions read, String field, String extremum, long gap) {
-    this(mode, read, field, extremum, gap, "", "", null);
+    this(mode, read, field, extremum, gap, "", "", false, Neighbors.NONE, null);
   }
 
   private TemporalOptions(
@@ -65,9 +74,13 @@ public final class TemporalOptions {
       long gap,
       String op,
       String bound,
+      boolean descendingRuns,
+      Neighbors neighbors,
       RollingOptions rolling) {
     if (mode == Mode.ROLLING && rolling == null) throw RollingOptions.invalid();
     this.rolling = rolling;
+    this.descendingRuns = descendingRuns;
+    this.neighbors = neighbors;
     if (mode == Mode.RUNS) {
       try {
         comparison = Comparison.valueOf(op.toUpperCase(Locale.ROOT));
@@ -101,6 +114,32 @@ public final class TemporalOptions {
     } catch (NumberFormatException e) {
       throw invalid();
     }
+    boolean descendingRuns = false;
+    Neighbors neighbors = Neighbors.NONE;
+    if (command.getType() == FilesystemCommand.Type.RUNS) {
+      if (command.hasOption("--neighbors")) {
+        switch (command.optionValue("--neighbors", "")) {
+          case "predecessor":
+            neighbors = Neighbors.PREDECESSOR;
+            break;
+          case "successor":
+            neighbors = Neighbors.SUCCESSOR;
+            break;
+          case "both":
+            neighbors = Neighbors.BOTH;
+            break;
+          default:
+            throw new IllegalArgumentException(
+                FsTemporalMessages
+                    .EXCEPTION_RUNS_NEIGHBORS_MUST_BE_PREDECESSOR_SUCCESSOR_OR_BOTH_323AD63F);
+        }
+      }
+      String order = command.optionValue("--order", "time_asc");
+      descendingRuns = "time_desc".equals(order);
+      if (!descendingRuns && !"time_asc".equals(order))
+        throw new IllegalArgumentException(
+            FsTemporalMessages.EXCEPTION_RUNS_ORDER_MUST_BE_TIME_ASC_OR_TIME_DESC_6F3EF6D9);
+    }
     return new TemporalOptions(
         Mode.valueOf(command.getType().name()),
         command.getReadOptions(),
@@ -109,6 +148,8 @@ public final class TemporalOptions {
         gap,
         command.optionValue("--op", ""),
         command.optionValue("--threshold", ""),
+        descendingRuns,
+        neighbors,
         command.getType() == FilesystemCommand.Type.ROLLING ? new RollingOptions(command) : null);
   }
 
@@ -148,6 +189,18 @@ public final class TemporalOptions {
     }
   }
 
+  public boolean needsPredecessor() {
+    return neighbors == Neighbors.PREDECESSOR || neighbors == Neighbors.BOTH;
+  }
+
+  public boolean needsSuccessor() {
+    return neighbors == Neighbors.SUCCESSOR || neighbors == Neighbors.BOTH;
+  }
+
+  public boolean isDescendingRuns() {
+    return descendingRuns;
+  }
+
   public RollingOptions getRolling() {
     return rolling;
   }
@@ -172,9 +225,9 @@ public final class TemporalOptions {
     return gap;
   }
 
-  /** Gaps need the actual preceding non-null observation, even outside all output windows. */
+  /** Only requested neighboring observations may extend a runs scan beyond its output bounds. */
   public ReadOptions scanOptions() {
-    if (mode != Mode.GAPS) return read;
+    if (mode != Mode.GAPS && neighbors == Neighbors.NONE) return read;
     Long end = read.getEnd();
     if (!read.getWindows().isEmpty())
       end = read.getWindows().stream().mapToLong(ReadOptions.Window::getEnd).max().getAsLong();
@@ -185,8 +238,8 @@ public final class TemporalOptions {
         Collections.emptyList(),
         -1,
         0,
-        null,
-        end,
+        mode == Mode.GAPS || needsPredecessor() ? null : read.getStart(),
+        needsSuccessor() ? null : end,
         read.getTagFilters(),
         read.getTagMatch());
   }

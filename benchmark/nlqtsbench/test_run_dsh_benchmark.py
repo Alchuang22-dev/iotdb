@@ -20,7 +20,9 @@
 from decimal import Decimal
 import unittest
 
-from run_dsh_benchmark import interval_iou, patches_for_arm, render_prompt, score
+from run_dsh_benchmark import (
+    interval_iou, patches_for_arm, public_task_prompt, render_prompt, score,
+)
 
 
 class DshBenchmarkRunnerTest(unittest.TestCase):
@@ -85,6 +87,28 @@ class DshBenchmarkRunnerTest(unittest.TestCase):
     def test_interval_iou_matches_zero_duration_rule(self):
         interval = ["2020-01-01 00:00:00", "2020-01-01 00:00:00"]
         self.assertEqual(interval_iou(interval, interval), 1.0)
+
+    def test_timestamp_prompt_and_strict_submission_are_independent_of_hit(self):
+        task = dict(self.task, subtask="Temporal Localization")
+        expected = "2020-02-29 01:02:03"
+        prompt = public_task_prompt(task, dict(self.record, oracle_public=expected))
+        self.assertIn("exactly one UTC timestamp", prompt)
+        self.assertNotIn(expected, prompt)
+        self.assertNotIn("DO_NOT_EXPOSE", prompt)
+
+        def fixture_hit(text, gold):
+            return float(gold in text)
+
+        for text, status, hit in (
+            (expected, "correct", 1.0),
+            ("UTC " + expected, "invalid_format", 1.0),
+            ("2020-02-29 01:02:04", "wrong_answer", 0.0),
+            ("2020-02-30 01:02:03", "invalid_format", 0.0),
+        ):
+            with self.subTest(text=text):
+                result = score(text, expected, hit_scorer=fixture_hit)
+                self.assertEqual(result["answer_status"], status)
+                self.assertEqual(result["official_score"], hit)
 
     def test_sql_dialect_patch_is_last_and_sql_only(self):
         self.assertEqual(

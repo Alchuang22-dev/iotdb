@@ -63,6 +63,8 @@ public final class FsTemporal {
         break;
       case RUNS:
         names.addAll(Arrays.asList("first_time", "last_time", "sample_count"));
+        if (options.needsPredecessor()) addNeighborColumns(names, "predecessor");
+        if (options.needsSuccessor()) addNeighborColumns(names, "successor");
         break;
       case GAPS:
         names.addAll(
@@ -97,6 +99,12 @@ public final class FsTemporal {
     List<FsColumn> result = new ArrayList<>();
     for (String name : names) result.add(new FsColumn(name, "FIELD", "STRING"));
     return result;
+  }
+
+  private static void addNeighborColumns(List<String> names, String side) {
+    names.add(side + "_time");
+    names.add(side + "_value");
+    names.add(side + "_scope");
   }
 
   private static List<String> associated(TemporalOptions options) {
@@ -159,6 +167,7 @@ public final class FsTemporal {
     // Input is sorted by time and entity. Emit in opening order even if a later run closes first.
     final ArrayDeque<Run> pending = new ArrayDeque<>();
     boolean stopped;
+    int openRuns;
 
     Engine(
         String model,
@@ -210,6 +219,12 @@ public final class FsTemporal {
         }
       }
       long time = Long.parseLong(FsStatistics.value(row, "time"));
+      // All input entities are scanned in time order. Beyond the upper bound only an
+      // already open run can still need its immediate successor.
+      if (runs
+          && options.getRead().getEnd() != null
+          && time > options.getRead().getEnd()
+          && openRuns == 0) return false;
       List<String> key = new ArrayList<>();
       for (FsColumn c : tags) key.add(FsStatistics.value(row, c.getName()));
       Group group = groups.computeIfAbsent(key, ignored -> new Group(key));
@@ -236,17 +251,29 @@ public final class FsTemporal {
           if (result != null) emit(group.rollingRow(result));
           break;
         case RUNS:
-          if (options.matches(value)) {
+          if (contains(0, time) && options.matches(value)) {
             if (group.open == null) {
               group.open = new Run(group, time);
+              openRuns++;
               pending.addLast(group.open);
+              // In reverse order, earlier starts outside the requested page cannot be returned.
+              if (options.isDescendingRuns()
+                  && options.getRead().getLimit() >= 0
+                  && (long) pending.size() - options.getRead().getOffset()
+                      > options.getRead().getLimit()) pending.removeFirst();
             }
             group.open.last = time;
             group.open.count++;
           } else if (group.open != null) {
+            if (options.needsSuccessor()) {
+              group.open.successorTime = time;
+              group.open.successorValue = value;
+            }
+            openRuns--;
             group.open = null;
-            drainRuns(false);
+            if (!options.isDescendingRuns()) drainRuns(false);
           }
+          if (options.needsPredecessor()) group.previousValue = value;
           break;
         case GAPS:
           if (group.previous != null) {
@@ -300,24 +327,39 @@ public final class FsTemporal {
       final Group group;
       final long first;
       long last, count;
+      final Long predecessorTime;
+      final String predecessorValue;
+      Long successorTime;
+      String successorValue;
 
       Run(Group group, long first) {
         this.group = group;
         this.first = first;
+        predecessorTime = group.previous;
+        predecessorValue = group.previousValue;
       }
     }
 
     void drainRuns(boolean endOfInput) throws SQLException {
       while (!pending.isEmpty() && !stopped) {
-        Run run = pending.getFirst();
-        if (!endOfInput && run.group.open == run) break;
-        pending.removeFirst();
+        if (!endOfInput && pending.getFirst().group.open == pending.getFirst()) break;
+        Run run = options.isDescendingRuns() ? pending.removeLast() : pending.removeFirst();
         Result row = run.group.base();
         row.put("first_time", Long.toString(run.first), "INT64");
         row.put("last_time", Long.toString(run.last), "INT64");
         row.put("sample_count", Long.toString(run.count), "INT64");
+        if (options.needsPredecessor())
+          putNeighbor(row, "predecessor", run.predecessorTime, run.predecessorValue);
+        if (options.needsSuccessor())
+          putNeighbor(row, "successor", run.successorTime, run.successorValue);
         emit(row.row());
       }
+    }
+
+    void putNeighbor(Result row, String side, Long time, String value) {
+      row.put(side + "_time", time == null ? null : time.toString(), "INT64");
+      row.put(side + "_value", value, type);
+      row.put(side + "_scope", time == null ? "missing" : contains(0, time) ? "inside" : "outside");
     }
 
     void finish() throws SQLException {
@@ -393,6 +435,7 @@ public final class FsTemporal {
       final RollingWindow rolling;
       Run open;
       Long previous;
+      String previousValue;
       long sessionIndex, start, end, count, finiteCount;
       BigInteger minDelta, maxDelta;
       FsStatistics.ValueStats values;

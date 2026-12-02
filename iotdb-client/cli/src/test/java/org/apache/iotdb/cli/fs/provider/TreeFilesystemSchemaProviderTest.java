@@ -78,22 +78,43 @@ public class TreeFilesystemSchemaProviderTest {
             SqlRow.list(
                 SqlRow.of("Time", "1", "root.sg.b.x", "4"),
                 SqlRow.of("Time", "15", "root.sg.b.x", "5")));
-    TemporalOptions options =
-        TemporalOptions.from(
-            FilesystemCommandParser.parse("runs /root/sg --field x --op gt --threshold 0"));
-    List<String> spans = new ArrayList<>();
+    for (boolean descending : Arrays.asList(false, true)) {
+      TemporalOptions options =
+          TemporalOptions.from(
+              FilesystemCommandParser.parse(
+                  "runs /root/sg --field x --op gt --threshold 0"
+                      + (descending ? " --order time_desc" : "")));
+      List<String> spans = new ArrayList<>();
+      provider.temporal(
+          FsPath.absolute("/root/sg"),
+          options,
+          row ->
+              spans.add(
+                  String.join(
+                      "/",
+                      row.get("object"),
+                      row.get("first_time"),
+                      row.get("last_time"),
+                      row.get("sample_count"))));
+      List<String> expected = Arrays.asList("root.sg.b/1/15/2", "root.sg.a/10/10/1");
+      if (descending) java.util.Collections.reverse(expected);
+      assertEquals(expected, spans);
+    }
+    List<SqlRow> clipped = new ArrayList<>();
     provider.temporal(
         FsPath.absolute("/root/sg"),
-        options,
-        row ->
-            spans.add(
-                String.join(
-                    "/",
-                    row.get("object"),
-                    row.get("first_time"),
-                    row.get("last_time"),
-                    row.get("sample_count"))));
-    assertEquals(Arrays.asList("root.sg.b/1/15/2", "root.sg.a/10/10/1"), spans);
+        TemporalOptions.from(
+            FilesystemCommandParser.parse(
+                "runs /root/sg --field x --op gt --threshold 0 --start 1 --end 10 --neighbors both --order time_desc")),
+        clipped::add);
+    assertEquals(2, clipped.size());
+    assertEquals("root.sg.a", clipped.get(0).get("object"));
+    assertEquals("missing", clipped.get(0).get("predecessor_scope"));
+    assertEquals("missing", clipped.get(0).get("successor_scope"));
+    assertEquals("root.sg.b", clipped.get(1).get("object"));
+    assertEquals("outside", clipped.get(1).get("successor_scope"));
+    assertEquals("15", clipped.get(1).get("successor_time"));
+    assertEquals("5", clipped.get(1).get("successor_value"));
   }
 
   @Test

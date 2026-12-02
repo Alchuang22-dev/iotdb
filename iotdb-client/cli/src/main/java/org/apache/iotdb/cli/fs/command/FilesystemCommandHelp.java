@@ -84,7 +84,7 @@ public final class FilesystemCommandHelp {
             + " "
             + FORMAT
             + " [--start time] [--end time] [--tag-filter tag op [value]]"
-            + " [--tag-match all|any] [--aggregates count,min,max,sum,avg,median,first,last,min_time,max_time,null_count] [--windows start:end,...] [path]",
+            + " [--tag-match all|any] [--aggregates count,min,max,sum,avg,median,first,last,min_at,max_at,min_time,max_time,null_count] [--windows start:end,...] [path]",
         FsHelpMessages.STATS,
         "stats /db1/table1.csv -m temperature --start 0 --end 1000 --aggregates avg,median");
     add(
@@ -113,12 +113,12 @@ public final class FilesystemCommandHelp {
         "rolling /db1/table1.csv --field temperature --width-ms 60000 --cadence-ms 1000 --metric avg --order desc --top 3 -f csv");
     add(
         "runs",
-        "runs path --field field --op gt|ge|lt|le|eq|ne --threshold number [-n count] "
+        "runs path --field field --op gt|ge|lt|le|eq|ne --threshold number [--order time_asc|time_desc] [--neighbors predecessor|successor|both] [-n count] "
             + TEMPORAL_READ,
         new String[] {
           FsTemporalMessages.MESSAGE_READ_CONSECUTIVE_MATCHING_OBSERVATIONS_PER_ENTITY_FA2A0460,
           FsTemporalMessages
-              .MESSAGE_RETURN_FIRST_TIME_LAST_TIME_AND_SAMPLE_COUNT_IN_START_TIME_ORDER_FALSE_NULL_OR_NONFINITE_VALUES_BREAK_A_RUN_ELAPSED_TIME_ALONE_DOES_NOT_INCLUSIVE_TIME_BOUNDS_CLIP_RUNS_OFFSET_AND_LIMIT_COUNT_RUNS_164759C4
+              .MESSAGE_RETURN_FIRST_TIME_LAST_TIME_AND_SAMPLE_COUNT_FOR_EACH_RUN_FALSE_NULL_OR_NONFINITE_VALUES_BREAK_A_RUN_ELAPSED_TIME_ALONE_DOES_NOT_INCLUSIVE_TIME_BOUNDS_CLIP_RUNS_SORT_BY_FIRST_TIME_BEFORE_PAGINATION_TIME_ASC_DEFAULT_OR_TIME_DESC_REVERSE_INCLUDING_TIES_ENDPOINTS_REMAIN_CHRONOLOGICAL_NEIGHBORS_ARE_THE_SAME_ENTITY_S_IMMEDIATELY_ADJACENT_OBSERVATIONS_BEFORE_THE_CLIPPED_FIRST_SAMPLE_OR_AFTER_THE_CLIPPED_LAST_SAMPLE_EACH_REQUESTED_SIDE_RETURNS_TIME_VALUE_AND_SCOPE_INSIDE_OUTSIDE_OR_MISSING_4BD927A1
         },
         "runs /db1/table1.csv --field temperature --op gt --threshold 0 -f csv");
     add(

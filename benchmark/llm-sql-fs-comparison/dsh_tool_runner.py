@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import csv
+from datetime import datetime, timedelta, timezone
 import hashlib
 import io
 import json
@@ -96,20 +97,83 @@ def _compact_cell(column, value, measurement):
     return value
 
 
-def _structured_page(parameters, output_dir, compact=False):
+def _ranked_rolling(parameters):
+    return parameters["command"] == "rolling" and parameters.get("order") in {
+        "asc",
+        "desc",
+    }
+
+
+def _sample_utc(epoch_ms):
+    # Gregorian dates repeat every 400 years. Keep the datetime arithmetic in range
+    # even for INT64 timestamps outside Python's supported calendar years.
+    cycles, remainder = divmod(int(epoch_ms), 146097 * 86400000)
+    instant = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(
+        milliseconds=remainder
+    )
+    year = instant.year + 400 * cycles
+    year_text = f"{year:04d}" if 0 <= year <= 9999 else f"{year:+05d}"
+    fraction = f".{instant.microsecond // 1000:03d}" if instant.microsecond else ""
+    return f"{year_text}-{instant:%m-%dT%H:%M:%S}{fraction}Z"
+
+
+def _ranking_summary(parameters, fixed_path):
+    tag = "all"
+    if "tagName" in parameters:
+        tag = f"{parameters['tagName']} {parameters['tagOperator']}"
+        if "tagValue" in parameters:
+            tag += " " + json.dumps(parameters["tagValue"], ensure_ascii=False)
+    return (
+        f"{fixed_path} field={parameters['measurement']}, TAG={tag}, "
+        f"inclusive UTC ms=[{parameters.get('startMs', '-inf')},"
+        f"{parameters.get('endMs', '+inf')}], {parameters['metric']} {parameters['order']} "
+        f"per entity (top={parameters.get('top', 1)}), width={parameters['widthMs']}ms, cadence={parameters['cadenceMs']}ms, "
+        f"stride_samples={parameters.get('strideSamples', 1)}, ties=earliest first_time"
+    )
+
+
+def _add_ranked_endpoints(columns, rows, has_preceding_row):
+    # Ranked CLI output is contiguous by entity. On continuation pages the
+    # server also supplies the preceding row to distinguish rank 1 from a carryover.
+    entity_columns = [
+        i
+        for i, name in enumerate(columns)
+        if name == "object" or name.startswith("tag.")
+    ]
+    first, last = columns.index("first_time"), columns.index("last_time")
+    previous = None
+    for index, row in enumerate(rows):
+        entity = tuple(row[i] for i in entity_columns)
+        if entity != previous and not (index == 0 and has_preceding_row):
+            row.extend((_sample_utc(row[first]), _sample_utc(row[last])))
+        else:
+            row.extend((r"\N", r"\N"))
+        previous = entity
+    columns.extend(("first_sample_utc", "last_sample_utc"))
+    if has_preceding_row and rows:
+        del rows[0]
+
+
+def _structured_page(parameters, output_dir, compact=False, *, fixed_path):
     columns, fetched_rows = _read_csv_rows(output_dir)
+    page_fields = {}
+    if _ranked_rolling(parameters):
+        _add_ranked_endpoints(columns, fetched_rows, parameters.get("offset", 0) > 0)
+        page_fields["ranking"] = _ranking_summary(parameters, fixed_path)
     if parameters["command"] in {"runs", "rolling", "cadence"}:
         # The controlled path and field are already bound. Keep entity keys and exact integer cells.
         indices = [
             i
             for i, name in enumerate(columns)
-            if name.startswith("tag.")
+            if name.startswith(("tag.", "predecessor_", "successor_"))
             or name
             in {
                 "first_time",
                 "last_time",
                 "sample_count",
                 "score",
+                "first_sample_utc",
+                "last_sample_utc",
                 "finite_count",
                 "min_delta_ms",
                 "max_delta_ms",
@@ -132,12 +196,19 @@ def _structured_page(parameters, output_dir, compact=False):
     requested_limit = parameters.get("limit", default_limit)
     offset = parameters.get("offset", 0)
     rows = fetched_rows[:requested_limit]
+    if command == "runs" and rows:
+        first, last = columns.index("first_time"), columns.index("last_time")
+        columns.extend(("first_sample_utc", "last_sample_utc"))
+        rows[0].extend((_sample_utc(rows[0][first]), _sample_utc(rows[0][last])))
+        for row in rows[1:]:
+            row.extend((r"\N", r"\N"))
 
     def make_page(selected):
         has_more = command in {"cat", "head", "runs", "rolling", "cadence"} and len(
             fetched_rows
         ) > len(selected)
         return {
+            **page_fields,
             "columns": columns,
             "rows": selected,
             "offset": offset,
@@ -327,11 +398,15 @@ def execute_request(request):
         }:
             requested_limit = parameters.get("limit", DEFAULT_PAGE_LIMIT)
             fetch_parameters = dict(parameters, limit=requested_limit + 1)
+            preceding = _ranked_rolling(parameters) and parameters.get("offset", 0) > 0
+            if preceding:
+                fetch_parameters["offset"] -= 1
+                fetch_parameters["limit"] += 1
             command = build_typed_filesystem_command(
                 fetch_parameters,
                 fixed_path,
                 database,
-                max_limit=MAX_PAGE_LIMIT + 1,
+                max_limit=MAX_PAGE_LIMIT + 1 + int(preceding),
                 filtered_stats=filtered_stats,
                 predicate_runs=predicate_runs,
                 rolling_windows=rolling_windows,
@@ -386,7 +461,9 @@ def execute_request(request):
         and parameters["command"] in PAGE_COMMANDS
         and result["error_kind"] is None
     ):
-        page = _structured_page(parameters, output_dir, compact_pages)
+        page = _structured_page(
+            parameters, output_dir, compact_pages, fixed_path=fixed_path
+        )
         if (
             sampling_cadence
             and parameters["command"] == "rolling"

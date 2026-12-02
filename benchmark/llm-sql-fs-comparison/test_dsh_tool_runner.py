@@ -195,7 +195,9 @@ class ControlledToolRunnerTest(unittest.TestCase):
         compact_request["compactPages"] = True
         compact = execute_request(compact_request)
         artifact = Path(compact["artifactDirectory"])
-        standard_page = _structured_page(parameters, artifact)
+        standard_page = _structured_page(
+            parameters, artifact, fixed_path=compact_request["filesystemPath"]
+        )
         self.assertEqual(
             compact["page"]["rows"],
             [[1000, "007", 20.5], [1100, "007", None]],
@@ -321,8 +323,84 @@ class ControlledToolRunnerTest(unittest.TestCase):
             "print('a,10,40,4,1.5')\nprint('a,20,50,4,1.2')\n"
         )
         page = execute_request(request)["page"]
-        self.assertEqual(page["rows"], [["a", "10", "40", "4", "1.5"]])
+        self.assertEqual(
+            page["rows"],
+            [
+                [
+                    "a",
+                    "10",
+                    "40",
+                    "4",
+                    "1.5",
+                    "1970-01-01T00:00:00.010Z",
+                    "1970-01-01T00:00:00.040Z",
+                ]
+            ],
+        )
+        self.assertEqual(page["columns"][-2:], ["first_sample_utc", "last_sample_utc"])
+        self.assertIn("inclusive UTC ms=[-inf,+inf]", page["ranking"])
+        self.assertIn("var_samp desc per entity", page["ranking"])
+        self.assertIn("stride_samples=1", page["ranking"])
         self.assertEqual(page["next_offset"], 1)
+
+    def test_ranked_scope_and_entity_winners_across_pages(self):
+        params = dict(
+            command="rolling",
+            measurement="x",
+            metric="avg",
+            order="asc",
+            widthMs=20,
+            cadenceMs=10,
+            strideSamples=2,
+            top=2,
+            startMs=-1000,
+            tagName="site",
+            tagOperator="neq",
+            tagValue="z",
+            limit=2,
+        )
+        self.cli.write_text(
+            f"#!{sys.executable}\nimport shlex, sys\n"
+            "args=shlex.split(sys.argv[-1])\n"
+            "offset=int(args[args.index('--offset')+1]) if '--offset' in args else 0\n"
+            "limit=int(args[args.index('--limit')+1])\n"
+            "print('tag.site,tag.sensor,first_time,last_time,sample_count,score')\n"
+            "rows=['a,1,-10,0,2,1','a,1,10,20,2,1','a,2,30,40,2,1']\n"
+            "print(''.join(row+'\\n' for row in rows[offset:offset+limit]), end='')\n"
+        )
+
+        def read_page(call_id, **changes):
+            request = self.request("filesystem", dict(params, **changes), call_id)
+            return execute_request(dict(request, rollingWindows=True))["page"]
+
+        first = read_page("ranked")
+        self.assertEqual(
+            first["rows"][0][-2:], ["1969-12-31T23:59:59.990Z", "1970-01-01T00:00:00Z"]
+        )
+        self.assertEqual(first["rows"][1][-2:], [r"\N", r"\N"])
+        self.assertEqual(
+            first["ranking"],
+            '/task_database/telemetry.csv field=x, TAG=site neq "z", '
+            "inclusive UTC ms=[-1000,+inf], avg asc per entity (top=2), width=20ms, cadence=10ms, "
+            "stride_samples=2, ties=earliest first_time",
+        )
+        self.assertEqual(first["next_offset"], 2)
+        overlap = read_page("middle", offset=1)
+        self.assertIsNone(overlap["next_offset"])
+        self.assertEqual(overlap["rows"][0], first["rows"][1])
+        self.assertEqual(
+            overlap["rows"][1][-2:],
+            ["1970-01-01T00:00:00.030Z", "1970-01-01T00:00:00.040Z"],
+        )
+        self.assertEqual(read_page("next", offset=2)["rows"], overlap["rows"][1:])
+        empty = read_page("after", offset=3)
+        self.assertEqual(empty["rows"], [])
+        self.assertIsNone(empty["next_offset"])
+        self.assertEqual(empty["ranking"], first["ranking"])
+        del params["top"]
+        chrono = read_page("chronological", order="time")
+        self.assertNotIn("ranking", chrono)
+        self.assertNotIn("first_sample_utc", chrono["columns"])
 
     def test_runs_are_opt_in_and_page_complete_segments(self):
         parameters = dict(
@@ -341,10 +419,28 @@ class ControlledToolRunnerTest(unittest.TestCase):
         request.update(predicateRuns=True, compactPages=True)
         page = execute_request(request)["page"]
         self.assertEqual(
-            page["columns"], ["tag.site", "first_time", "last_time", "sample_count"]
+            page["columns"],
+            [
+                "tag.site",
+                "first_time",
+                "last_time",
+                "sample_count",
+                "first_sample_utc",
+                "last_sample_utc",
+            ],
         )
         self.assertEqual(
-            page["rows"], [["A", "9007199254740993", "9007199254740995", "2"]]
+            page["rows"],
+            [
+                [
+                    "A",
+                    "9007199254740993",
+                    "9007199254740995",
+                    "2",
+                    "+287396-10-12T08:59:00.993Z",
+                    "+287396-10-12T08:59:00.995Z",
+                ]
+            ],
         )
         self.assertEqual(page["next_offset"], 1)
         for changes in (
@@ -356,6 +452,71 @@ class ControlledToolRunnerTest(unittest.TestCase):
         ):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 execute_request(dict(request, parameters=dict(parameters, **changes)))
+
+    def test_runs_neighbors_survive_page_projection(self):
+        params = dict(
+            command="runs",
+            measurement="x",
+            op="gt",
+            threshold="0",
+            neighbors="both",
+            limit=1,
+        )
+        req = dict(
+            self.request("filesystem", params), predicateRuns=True, compactPages=True
+        )
+        self.cli.write_text(
+            f"#!{sys.executable}\nimport sys\nassert '--neighbors both' in sys.argv[-1]\n"
+            "print('tag.site,first_time,last_time,sample_count,predecessor_time,predecessor_value,predecessor_scope,successor_time,successor_value,successor_scope')\n"
+            "print(r'A,1,2,2,0,0,outside,\\N,\\N,missing')\n"
+        )
+        page = execute_request(req)["page"]
+        row = dict(zip(page["columns"], page["rows"][0]))
+        self.assertEqual(
+            (
+                row["predecessor_time"],
+                row["predecessor_value"],
+                row["predecessor_scope"],
+            ),
+            ("0", "0", "outside"),
+        )
+        self.assertEqual(
+            (row["successor_time"], row["successor_scope"]),
+            (page["null_value"], "missing"),
+        )
+        self.assertIn("first_sample_utc", row)
+        for invalid in [
+            dict(params, neighbors="bad"),
+            dict(command="cat", neighbors="both"),
+        ]:
+            with self.assertRaises(ValueError):
+                execute_request(dict(req, parameters=invalid))
+
+    def test_runs_utc_annotates_only_the_visible_page_head(self):
+        path = self.root / "stdout.txt"
+        header = "tag.site,first_time,last_time,sample_count\n"
+        rows = ["A,1000,1500,2\n", "B,0,1,2\n", "B,-1000,-1,2\n"]
+        params = dict(command="runs", order="time_desc", limit=2)
+
+        def page(offset):
+            path.write_text(header + "".join(rows[offset:]))
+            return _structured_page(
+                dict(params, offset=offset), self.root, fixed_path="/d/t.csv"
+            )
+
+        head = page(0)
+        self.assertEqual(head["next_offset"], 2)
+        self.assertEqual(
+            head["rows"][0][-2:], ["1970-01-01T00:00:01Z", "1970-01-01T00:00:01.500Z"]
+        )
+        self.assertEqual(head["rows"][1][-2:], [head["null_value"]] * 2)
+        tail = page(head["next_offset"])
+        self.assertEqual(
+            tail["rows"][0][-2:], ["1969-12-31T23:59:59Z", "1969-12-31T23:59:59.999Z"]
+        )
+        self.assertIsNone(tail["next_offset"])
+        self.assertEqual(page(3)["rows"], [])
+        self.assertNotIn("first_sample_utc", page(3)["columns"])
 
     def test_typed_raw_ablation_keeps_csv_without_page_metadata(self):
         self.cli.write_text(
@@ -378,7 +539,9 @@ class ControlledToolRunnerTest(unittest.TestCase):
         ]
         (output / "stdout.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
         page = _structured_page(
-            {"command": "cat", "limit": 500, "offset": 1000}, output
+            {"command": "cat", "limit": 500, "offset": 1000},
+            output,
+            fixed_path="/db/data.csv",
         )
         self.assertLessEqual(_page_bytes(page), MAX_PAGE_RENDER_BYTES)
         self.assertLess(page["returned_rows"], 500)

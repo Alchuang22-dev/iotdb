@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 
 public class FsStreamingStatisticsTest {
@@ -94,6 +95,38 @@ public class FsStreamingStatisticsTest {
     assertEquals("1", batch.get(0).get("null_count"));
     assertEquals("0", batch.get(3).get("non_null_count"));
     assertNull(batch.get(3).get("stats_source"));
+  }
+
+  @Test
+  public void extremaTimestampsUseEarliestTiedSampleWithinEachGroupAndWindow() throws Exception {
+    List<FsColumn> schema = Arrays.asList(new FsColumn("site", "TAG", "STRING"), columns.get(0));
+    List<SqlRow> input =
+        Arrays.asList(
+            SqlRow.of("time", "12", "site", "a", "x", "9007199254740993"),
+            SqlRow.of("time", "3", "site", "a", "x", "9007199254740992"),
+            SqlRow.of("time", "8", "site", "a", "x", "9007199254740993"),
+            SqlRow.of("time", "-1", "site", "a", "x", "9007199254740992"),
+            SqlRow.of("time", "0", "site", "b", "x", null));
+    List<SqlRow> result =
+        FsStatistics.scan(
+            "table",
+            "t",
+            schema,
+            options("min_at,max_at", "-1:12,2:10"),
+            false,
+            visitor -> {
+              for (SqlRow row : input) visitor.visit(row);
+            });
+    assertEquals(3, result.size());
+    assertEquals("-1", result.get(0).get("min_at"));
+    assertEquals("8", result.get(0).get("max_at"));
+    assertEquals("INT64", result.get(0).getDataType("min_at"));
+    assertNull(result.get(1).get("min_at"));
+    assertNull(result.get(1).get("max_at"));
+    assertEquals("3", result.get(2).get("min_at"));
+    assertEquals("8", result.get(2).get("max_at"));
+    assertFalse(
+        FsStatistics.stats("table", "t", schema, input).get(0).asMap().containsKey("min_at"));
   }
 
   @Test
