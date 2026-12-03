@@ -163,6 +163,11 @@ export async function apply(ctx, rawConfig = {}) {
     structuredPages: booleanConfig(rawConfig, "structuredPages", true),
     compactPages: booleanConfig(rawConfig, "compactPages", false),
     samplingCadence: booleanConfig(rawConfig, "samplingCadence", false),
+    progressiveExpansion: booleanConfig(rawConfig, "progressiveExpansion", false),
+    segmentFunctions: booleanConfig(rawConfig, "segmentFunctions", false),
+    segmentRouting: booleanConfig(rawConfig, "segmentRouting", false),
+    shapeBoundary: booleanConfig(rawConfig, "shapeBoundary", false),
+    coreExpansion: booleanConfig(rawConfig, "coreExpansion", false),
     rollingWindows: booleanConfig(rawConfig, "rollingWindows", false),
     predicateRuns: booleanConfig(rawConfig, "predicateRuns", false),
     filteredStats: booleanConfig(rawConfig, "filteredStats", false),
@@ -212,20 +217,18 @@ export async function apply(ctx, rawConfig = {}) {
     : {
         command: {
           type: "string",
-          enum: [...FS_COMMANDS, ...(config.predicateRuns ? ["runs"] : []), ...(config.rollingWindows ? ["rolling"] : []), ...(config.samplingCadence ? ["cadence"] : [])],
+          enum: [...FS_COMMANDS, ...(config.segmentFunctions ? ["segments"] : []), ...(config.shapeBoundary ? ["boundary"] : []), ...(config.coreExpansion ? ["expand"] : []), ...(config.predicateRuns ? ["runs"] : []), ...(config.rollingWindows ? ["rolling"] : []), ...(config.samplingCadence ? ["cadence"] : [])],
           required: true,
           description:
             "Read-only operation. Use help with no other parameters to receive the complete contract.",
         },
         startMs: {
-          type: "integer",
-          description:
-            `Inclusive UTC epoch-millisecond lower bound; cat and head${config.filteredStats ? ", plus stats," : ""} only. Omit for no lower bound. Do not pass an ISO timestamp.`,
+          oneOf: [{ type: "integer" }, { type: "string" }],
+          description: "Inclusive lower bound: UTC datetime string (YYYY-MM-DD HH:MM:SS or ISO with Z), or epoch milliseconds. Omit for no lower bound.",
         },
         endMs: {
-          type: "integer",
-          description:
-            `Inclusive UTC epoch-millisecond upper bound; cat and head${config.filteredStats ? ", plus stats," : ""} only. Omit for no upper bound. Must be >= startMs.`,
+          oneOf: [{ type: "integer" }, { type: "string" }],
+          description: "Inclusive upper bound in the same formats as startMs. Omit for no upper bound.",
         },
         measurement: {
           type: "string",
@@ -258,6 +261,25 @@ export async function apply(ctx, rawConfig = {}) {
           description: "TAG predicate value for eq, neq, or regexp.",
         },
       };
+  if (!sql && config.segmentFunctions) {
+    parameters.detail = {type: "boolean", description: "Include core endpoints and observation count in segment results."};
+    for (const key of ["refStartMs", "refEndMs"]) {
+      parameters[key] = { ...parameters.startMs, description: "match: inclusive reference interval endpoint (UTC datetime or epoch milliseconds)." };
+    }
+    parameters.function = {type: "string", enum: ["variation","session","lag","min_by","max_by","periodicity","match"], description: "Window, adjacent-change, extremum, cycle-period or reference-window matching function."};
+    parameters.direction = {type: "string", enum: ["rise","fall"], description: "Required by lag. Ranks positive rises or negative falls, strongest first."};
+    parameters.form = {type: "string", enum: ["core","plateau","low_plateau"], description: "Variation interval form; defaults to core."};
+    parameters.delta = {type: "number", description: "Variation tolerance relative to each segment's first value."};
+    parameters.gapMs = {type: "integer", description: "Session inactivity gap in milliseconds."};
+  }
+  if (!sql && config.coreExpansion) {
+    if (config.progressiveExpansion) parameters.detail = { type: "boolean", description: config.segmentFunctions ? "Include diagnostic details for expand or segments." : "Expand only. Return core bounds, counts and stop reasons with the endpoints (default false)." };
+    parameters.coreStartMs = { type: "integer", description: config.shapeBoundary ? "First observed core sample for expand or boundary, inclusive UTC epoch ms." : "Expand: first observed core sample, UTC epoch milliseconds (inclusive)." };
+    parameters.coreEndMs = { type: "integer", description: config.shapeBoundary ? "Last observed core sample for expand or boundary, inclusive UTC epoch ms." : "Expand: last observed core sample, UTC epoch milliseconds (inclusive)." };
+    for (const key of ["measurement", "startMs", "endMs", "tagName", "offset", "limit"]) {
+      parameters[key].description += " Also supported by expand.";
+    }
+  }
   if (!sql && config.rollingWindows) {
     Object.assign(parameters, {
       widthMs: { type: "integer", description: "Duration of a complete rolling window in milliseconds; requires measurement, cadenceMs and metric." },
@@ -296,11 +318,18 @@ export async function apply(ctx, rawConfig = {}) {
     }
   }
   if (!sql && config.filteredStats) {
+    if (config.structuredPages) {
+      parameters.windows = {
+        type: "array",
+        items: { type: "array", items: { oneOf: [{ type: "integer" }, { type: "string" }] } },
+        description: "stats only: 1..256 ordered inclusive [start,end] pairs (UTC datetime or epoch ms); replaces startMs/endMs. Use limit/offset to page window rows.",
+      };
+    }
     parameters.aggregates = {
       type: "array",
-      items: { type: "string", enum: FS_AGGREGATES },
+      items: { type: "string", enum: config.structuredPages ? [...FS_AGGREGATES, "first", "last"] : FS_AGGREGATES },
       description:
-        "One or more controlled statistics to compute after applying filters; stats only. Use min and max together for a range. min_at/max_at return the earliest sample time at that extreme (UTC epoch ms).",
+        "One or more controlled statistics to compute after applying filters; stats only. With windows, first and last are also available. Use min and max together for a range. min_at/max_at return the earliest sample time at that extreme (UTC epoch ms).",
     };
   }
   let callCount = 0;
@@ -331,6 +360,8 @@ export async function apply(ctx, rawConfig = {}) {
                   type: "object",
                   additionalProperties: false,
                   properties: {
+                    query: { type: "string" },
+                    field_meanings: { type: "array", items: { type: "string" } },
                     columns: {
                       type: "array",
                       items: { type: "string" },
@@ -359,8 +390,9 @@ export async function apply(ctx, rawConfig = {}) {
                       required: true,
                     },
                     ...(config.samplingCadence ? { cadence_diagnostic: { type: "string" } } : {}),
-                    ...(config.rollingWindows ? { ranking: { type: "string" } } : {}),
-                    null_value: { type: "string", required: true },
+                    ranking: { type: "string" },
+                    ...(config.progressiveExpansion ? { status: { type: "string", enum: ["no_matching_core"] } } : {}),
+                    null_value: { oneOf: [{ type: "string" }, { type: "null" }], required: true },
                   },
                 },
                 { type: "null" },
@@ -381,10 +413,11 @@ export async function apply(ctx, rawConfig = {}) {
         },
         render: (_args, value) => {
           if (value.resultKind === "page") {
+            const { rows, ...header } = value.page;
             return [
               {
                 type: "text",
-                text: JSON.stringify({ type: "page", ...value.page }),
+                text: JSON.stringify({ type: "page", ...header, rows }),
               },
             ];
           }
@@ -436,6 +469,10 @@ export async function apply(ctx, rawConfig = {}) {
                 filteredStats: config.filteredStats,
                 ...(config.samplingCadence ? { samplingCadence: true } : {}),
                 ...(config.rollingWindows ? { rollingWindows: true } : {}),
+                ...(config.progressiveExpansion ? { progressiveExpansion: true } : {}),
+                ...(config.segmentFunctions ? { segmentFunctions: true, segmentRouting: config.segmentRouting } : {}),
+                ...(config.shapeBoundary ? { shapeBoundary: true } : {}),
+                ...(config.coreExpansion ? { coreExpansion: true } : {}),
                 ...(config.predicateRuns ? { predicateRuns: true } : {}),
                 parameters: args,
               }),

@@ -165,7 +165,10 @@ public class FilesystemCommandParser {
         if (type == FilesystemCommand.Type.REDUCE) ReductionOptions.from(reduction);
         else WindowGrid.from(reduction);
         return reduction;
+      case SEGMENTS:
       case GAPS:
+      case BOUNDARY:
+      case EXPAND:
       case CADENCE:
       case ROLLING:
       case RUNS:
@@ -184,7 +187,7 @@ public class FilesystemCommandParser {
                 .withOptions(args.options);
         if (args.has("--windows") && args.value("--windows").isEmpty())
           throw TemporalOptions.invalid();
-        TemporalOptions.from(temporal);
+        if (type != FilesystemCommand.Type.SEGMENTS) TemporalOptions.from(temporal);
         return temporal;
       case SCHEMA:
       case META:
@@ -814,13 +817,37 @@ public class FilesystemCommandParser {
                           "--tag-filter",
                           "--tag-match")
                       .contains(flag));
+        case "segments":
+          return java.util.Arrays.asList(
+                  "--ref-start",
+                  "--ref-end",
+                  "--function",
+                  "--direction",
+                  "--form",
+                  "--delta",
+                  "--gap-ms",
+                  "--field",
+                  "-f",
+                  "--format",
+                  "-n",
+                  "--limit",
+                  "--offset",
+                  "--start",
+                  "--end",
+                  "--tag-filter",
+                  "--tag-match")
+              .contains(flag);
         case "gaps":
+        case "boundary":
+        case "expand":
         case "cadence":
         case "rolling":
         case "runs":
         case "sessions":
         case "extreme":
           return "--field".equals(flag)
+              || (("boundary".equals(command) || "expand".equals(command))
+                  && ("--core-start".equals(flag) || "--core-end".equals(flag)))
               || ("rolling".equals(command)
                   && java.util.Arrays.asList(
                           "--width-ms", "--cadence-ms", "--stride", "--metric", "--order", "--top")

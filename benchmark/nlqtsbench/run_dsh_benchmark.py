@@ -161,7 +161,7 @@ are invalid. {sql_capabilities}
         + f"""
 Use only the typed iotdb_fs tool. Its object is fixed to
 /{database}/raw_data.csv; do not supply a path. You may make multiple FS calls to
-decompose the task. Use integer UTC epoch milliseconds for startMs and endMs. The
+decompose the task. Use UTC bounds for startMs and endMs in a format accepted by the tool. The
 measurement is value and the channel TAG is channel_id. Call help once if you need
 the complete parameter and command contract. {output_instructions}{stats_limit} Do
 not use SQL or shell command syntax.

@@ -15,9 +15,10 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import json
 import unittest
 
-from fs_tool_runner import build_command, command_failed, help_text, resource_metrics
+from fs_tool_runner import PAGED, build_command, command_failed, filesystem_page, help_text, resource_metrics
 
 
 class FsBoundaryTest(unittest.TestCase):
@@ -33,6 +34,28 @@ class FsBoundaryTest(unittest.TestCase):
         ]:
             with self.subTest(request=request), self.assertRaises(ValueError):
                 build_command(request, "iotdb_ndbc")
+
+    def test_every_fs_page_has_a_prefix_even_when_empty(self):
+        for command in PAGED | {"tail"}:
+            with self.subTest(command=command):
+                first = filesystem_page({"command": command}, [], "example")
+                self.assertTrue(first["field_contract"])
+                self.assertEqual(list(first)[-1], "rows")
+                self.assertEqual(first["columns"], [])
+                self.assertIsNone(first["next_offset"])
+
+    def test_ranked_pages_budget_header_and_resume_on_actual_row_count(self):
+        query = dict(command="reduce", path="/root/example", rank_by="avg", limit=10)
+        rows = [dict(avg=str(i), note="x" * 8000) for i in range(10)]
+        first = filesystem_page(query, rows, "example")
+        self.assertIn("avg desc", first["ranking"])
+        self.assertEqual(first["columns"], ["avg", "note"])
+        self.assertLessEqual(len(json.dumps(first, ensure_ascii=False)), 40000)
+        offset = first["next_offset"]
+        self.assertEqual(offset, len(first["rows"]))
+        second = filesystem_page(dict(query, offset=offset), rows[offset:], "example")
+        self.assertNotIn("field_contract", second)
+        self.assertEqual(second["rows"][0], rows[offset])
 
     def test_pagination_fetches_extra_row_without_changing_bounds(self):
         command = build_command({"command": "cat", "path": "/root/iotdb_ndbc/station_42001", "measurements": ["wspd"], "start_ms": 0, "end_ms": 599999, "offset": 100, "limit": 500}, "iotdb_ndbc")

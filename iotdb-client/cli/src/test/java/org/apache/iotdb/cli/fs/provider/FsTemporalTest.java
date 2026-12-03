@@ -83,6 +83,128 @@ public class FsTemporalTest {
                 "rolling /db/t.csv --field x --width-ms 30 --cadence-ms 10 " + flags)));
   }
 
+  private List<SqlRow> expand(List<SqlRow> rows, String bounds) throws Exception {
+    return run(
+        Arrays.asList(new FsColumn("site", "TAG", "STRING"), new FsColumn("x", "FIELD", "DOUBLE")),
+        rows,
+        TemporalOptions.from(
+            FilesystemCommandParser.parse("expand /db/t.csv --field x " + bounds)));
+  }
+
+  private List<SqlRow> boundary(List<SqlRow> rows, String flags) throws Exception {
+    return run(
+        Arrays.asList(new FsColumn("site", "TAG", "STRING"), new FsColumn("x", "FIELD", "DOUBLE")),
+        rows,
+        TemporalOptions.from(
+            FilesystemCommandParser.parse("boundary /db/t.csv --field x " + flags)));
+  }
+
+  @Test
+  public void verifiesEachFlankWithLocalBackgroundAndObservedRecovery() throws Exception {
+    List<SqlRow> rows = new ArrayList<>();
+    String[] a = {"6", "6", "4", "2", "2", "4", "6", "5.5", "8", "8", "8"};
+    String[] b = {"9", "9", "7", "5", "5", "7", "9", "2", "10", "11", "12"};
+    for (int t = 0; t < a.length; t++) {
+      rows.add(SqlRow.of("time", Integer.toString(t), "site", "a", "x", a[t]));
+      rows.add(SqlRow.of("time", Integer.toString(t), "site", "b", "x", b[t]));
+    }
+    List<SqlRow> result = boundary(rows, "--core-start 3 --core-end 4");
+    assertEquals(2, result.size());
+    SqlRow one = result.get(0);
+    assertEquals("2", one.get("first_time"));
+    assertEquals("7", one.get("last_time"));
+    assertEquals("6", one.get("sample_count"));
+    assertEquals("2", one.get("core_count"));
+    assertEquals("flat_background", one.get("left_stop"));
+    assertEquals("6", one.get("left_background_median"));
+    assertEquals("8", one.get("right_background_median"));
+    assertEquals("1", one.get("right_bridges"));
+    assertEquals("0.5", one.get("right_adverse_depth"));
+    assertEquals("1", one.get("right_adverse_steps"));
+    assertEquals("6", result.get(1).get("last_time"));
+    assertEquals("0", result.get(1).get("right_bridges"));
+    assertEquals("reversal", result.get(1).get("right_stop"));
+    assertEquals("7", result.get(1).get("right_adverse_depth"));
+  }
+
+  @Test
+  public void respectsScopeMissingSamplesAndTheFlankBudget() throws Exception {
+    List<SqlRow> rows = new ArrayList<>();
+    for (int t = 0; t <= 1030; t++)
+      rows.add(SqlRow.of("time", Integer.toString(t), "x", Integer.toString(t)));
+    SqlRow clipped = boundary(rows, "--core-start 514 --core-end 515").get(0);
+    assertEquals("context_limit", clipped.get("left_stop"));
+    assertEquals("context_limit", clipped.get("right_stop"));
+    assertEquals("1026", clipped.get("sample_count"));
+    SqlRow scoped = boundary(rows, "--core-start 514 --core-end 515 --start 512 --end 516").get(0);
+    assertEquals("512", scoped.get("first_time"));
+    assertEquals("516", scoped.get("last_time"));
+    assertEquals("scope_end", scoped.get("right_stop"));
+    rows =
+        Arrays.asList(
+            SqlRow.of("time", "1", "x", "1"), SqlRow.of("time", "2", "x", "NaN"),
+            SqlRow.of("time", "3", "x", "2"), SqlRow.of("time", "5", "x", "1"));
+    assertEquals(0, boundary(rows, "--core-start 1 --core-end 3").size());
+    assertEquals(0, boundary(rows, "--core-start 3 --core-end 4").size());
+    SqlRow gap = boundary(rows, "--core-start 3 --core-end 3").get(0);
+    assertEquals("nonfinite", gap.get("left_stop"));
+    assertNull(gap.get("left_background_median"));
+    assertEquals("5", gap.get("last_time"));
+  }
+
+  @Test
+  public void expandsEqualEndpointsIndependentlyWithinEachEntityAndScope() throws Exception {
+    List<SqlRow> input = new ArrayList<>();
+    String[] a = {"10", "9", "7", "5", "5", "6", "8", "7"};
+    String[] b = {"1", "NaN", "3", "4", "4", "3", "3", "5"};
+    for (int t = 0; t < a.length; t++) {
+      input.add(SqlRow.of("time", Integer.toString(t), "site", "a", "x", a[t]));
+      input.add(SqlRow.of("time", Integer.toString(t), "site", "b", "x", b[t]));
+    }
+    List<SqlRow> rows = expand(input, "--core-start 3 --core-end 4 --start 1 --end 7");
+    assertEquals(2, rows.size());
+    SqlRow first = rows.get(0), second = rows.get(1);
+    assertEquals("3", first.get("core_start"));
+    assertEquals("4", first.get("core_end"));
+    assertEquals("2", first.get("core_count"));
+    assertEquals("1", first.get("first_time"));
+    assertEquals("6", first.get("last_time"));
+    assertEquals("6", first.get("sample_count"));
+    assertEquals("scope_end", first.get("left_stop"));
+    assertEquals("reversal", first.get("right_stop"));
+    assertEquals("2", second.get("first_time"));
+    assertEquals("5", second.get("last_time"));
+    assertEquals("4", second.get("sample_count"));
+    assertEquals("nonfinite", second.get("left_stop"));
+    assertEquals("flat", second.get("right_stop"));
+  }
+
+  @Test
+  public void requiresCompleteFiniteCoreAndUsesExactEndpointDirection() throws Exception {
+    List<SqlRow> input =
+        Arrays.asList(
+            SqlRow.of("time", "0", "x", "9007199254740994"),
+            SqlRow.of("time", "1", "x", "9007199254740992"),
+            SqlRow.of("time", "2", "x", "9007199254740993"),
+            SqlRow.of("time", "4", "x", "9007199254740994"),
+            SqlRow.of("time", "5", "x", null));
+    SqlRow row = expand(input, "--core-start 1 --core-end 2").get(0);
+    assertEquals("1", row.get("first_time"));
+    assertEquals("4", row.get("last_time"));
+    assertEquals("3", row.get("sample_count"));
+    assertEquals("reversal", row.get("left_stop"));
+    assertEquals("nonfinite", row.get("right_stop"));
+    SqlRow singleton = expand(input, "--core-start 2 --core-end 2 --start 2 --end 2").get(0);
+    assertEquals("1", singleton.get("sample_count"));
+    assertEquals("scope_end", singleton.get("left_stop"));
+    assertEquals("scope_end", singleton.get("right_stop"));
+    for (String flags :
+        Arrays.asList(
+            "--core-start 1 --core-end 3",
+            "--core-start 3 --core-end 4",
+            "--core-start 2 --core-end 5")) assertEquals(0, expand(input, flags).size());
+  }
+
   @Test
   public void cadenceUsesScopedObservedIntervalsAndSeparatesFiniteValues() throws Exception {
     List<FsColumn> columns =

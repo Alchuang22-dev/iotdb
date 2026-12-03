@@ -43,6 +43,96 @@ PATH = "/" + DATABASE + "/sample_17.csv"
 
 
 class CommandValidationTest(unittest.TestCase):
+
+    def test_utc_bounds_are_inclusive_epoch_milliseconds(self):
+        def build(lo, hi):
+            return build_typed_filesystem_command(dict(command="head", startMs=lo, endMs=hi), PATH, DATABASE)
+
+        for lo in ("1969-12-31 23:59:59.999", "1969-12-31T23:59:59.999Z", "1969-12-31T23:59:59.999000+00:00"):
+            self.assertEqual(build(lo, 0), build(-1, "1970-01-01 00:00 UTC"))
+        self.assertEqual(build("2000-02-29 00:00:00", "2000-02-29T00:00:00Z"),
+                         build(951782400000, 951782400000))
+        for invalid in ("2023-02-29 12:00", "1970-01-01", "0", "1970-01-01T00:00:00.0001Z",
+                        "1970-01-01T00:00:00+08:00", True):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                build(invalid, 0)
+        with self.assertRaises(ValueError):
+            build("1970-01-01T00:00:00.001Z", 0)
+
+    def test_match_requires_two_independent_inclusive_ranges(self):
+        params = dict(command="segments", function="match", measurement="v",
+                      refStartMs="1970-01-01T00:00:00Z", refEndMs=10,
+                      startMs=100, endMs=200)
+
+        def build(options):
+            return build_typed_filesystem_command(options, PATH, DATABASE, segment_functions=True)
+
+        cmd = build(params)
+        self.assertIn("--ref-start 0", cmd)
+        self.assertIn("--ref-end 10", cmd)
+        self.assertIn("--start 100", cmd)
+        self.assertIn("--end 200", cmd)
+        for key in ("refStartMs", "refEndMs", "startMs", "endMs"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                build({k: v for k, v in params.items() if k != key})
+        for override in (dict(refStartMs=11), dict(endMs=99), dict(function="max_by")):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                build(dict(params, **override))
+
+    def test_anchor_function_signatures(self):
+        def build(fn, **options):
+            return build_typed_filesystem_command(
+                dict(command="segments", function=fn, measurement="v", **options),
+                PATH,
+                DATABASE,
+                segment_functions=True,
+            )
+
+        self.assertIn("--direction fall", build("lag", direction="fall"))
+        self.assertIn("--function min_by", build("min_by"))
+        self.assertIn("--function max_by", build("max_by"))
+        for fn, kw in [
+            ("lag", {}),
+            ("lag", {"direction": "absolute"}),
+            ("min_by", {"direction": "fall"}),
+            ("max_by", {"form": "core"}),
+            ("variation", {"direction": "rise"}),
+        ]:
+            with self.assertRaises(ValueError):
+                build(fn, **kw)
+
+    def test_segment_functions_are_typed_and_opt_in(self):
+        path = "/db/observations.csv"
+
+        def build(params, enabled=True):
+            return build_typed_filesystem_command(
+                dict(command="segments", **params),
+                path,
+                "db",
+                segment_functions=enabled,
+            )
+
+        good = dict(
+            measurement="value", function="variation", form="low_plateau", delta=0.1
+        )
+        rendered = build(good)
+        self.assertIn("--function variation", rendered)
+        self.assertIn("--delta 0.1", rendered)
+        self.assertIn(
+            "--gap-ms 60000",
+            build(dict(measurement="v", function="session", gapMs=60000)),
+        )
+        with self.assertRaises(ValueError):
+            build(good, False)
+        for invalid in (
+            dict(function="unknown"),
+            dict(delta=float("inf")),
+            dict(gapMs=2),
+            dict(form="auto"),
+        ):
+            with self.assertRaises(ValueError):
+                build(dict(good, **invalid))
+
     def test_sql_supports_all_task_families(self):
         commands = [
             f"SELECT * FROM {TABLE} WHERE device='device_2' AND time=731;",
@@ -243,6 +333,26 @@ class CommandValidationTest(unittest.TestCase):
                         filtered_stats=True,
                     )
 
+    def test_stats_windows_validate_and_preserve_input_order(self):
+        params = {"command": "stats", "windows": [[5, 8], ["1970-01-01T00:00:00Z", 5], [5, 8]],
+                  "limit": 1, "offset": 2, "aggregates": ["first", "last"]}
+
+        def build(args):
+            return build_typed_filesystem_command(args, PATH, DATABASE, filtered_stats=True)
+
+        self.assertIn("--windows 5:8,0:5,5:8", build(params))
+        self.assertNotIn("--offset", build(params))
+        build(dict(params, windows=[[0, 0]] * 256))
+        for malformed in ([], [[1]], [1, 2], [[1, 0]], [[False, 1]], [[0, 2**63]],
+                          [["invalid", 1]], [[0, 0]] * 257):
+            with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                build(dict(params, windows=malformed))
+        for override in ({"command": "cat"}, {"startMs": 0}, {"endMs": 100}):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                build(dict(params, **override))
+        with self.assertRaises(ValueError):
+            build_typed_filesystem_command(params, PATH, DATABASE)
+
     def test_help_documents_every_typed_parameter_and_fixed_path(self):
         output = filesystem_help(PATH)
         self.assertIn(f"Fixed object path: {PATH}", output)
@@ -258,7 +368,7 @@ class CommandValidationTest(unittest.TestCase):
             "tagValue",
         ):
             self.assertIn(f"- {parameter} ", output)
-        self.assertIn("inclusive UTC epoch-millisecond", output)
+        self.assertIn("Time bounds accept epoch milliseconds or", output)
         self.assertIn("next_offset", output)
         filtered = filesystem_help(PATH, filtered_stats=True)
         self.assertIn("- aggregates ", filtered)

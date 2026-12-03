@@ -21,9 +21,11 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import os
 from pathlib import Path
+import math
 import re
 import shlex
 import signal
@@ -48,6 +50,9 @@ FS_COMMANDS = {
     "tail",
     "count",
     "stats",
+    "segments",
+    "boundary",
+    "expand",
     "cadence",
     "rolling",
     "runs",
@@ -79,7 +84,16 @@ TYPED_FS_MEASUREMENT_COMMANDS = {
     *TYPED_FS_FILTER_COMMANDS,
 }
 TYPED_FS_TAG_OPERATORS = {"eq", "neq", "regexp", "is-null", "not-null"}
-TYPED_FS_AGGREGATES = {"count", "min", "max", "sum", "avg", "median", "min_at", "max_at"}
+TYPED_FS_AGGREGATES = {
+    "count",
+    "min",
+    "max",
+    "sum",
+    "avg",
+    "median",
+    "min_at",
+    "max_at",
+}
 FS_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*\Z")
 DEFAULT_PAGE_LIMIT = 200
 DEFAULT_TAIL_LIMIT = 10
@@ -127,6 +141,10 @@ def filesystem_help(
     predicate_runs=False,
     rolling_windows=False,
     sampling_cadence=False,
+    core_expansion=False,
+    progressive_expansion=False,
+    shape_boundary=False,
+    segment_functions=False,
 ):
     """Return the complete model-facing contract for the typed FS tool."""
     if compact_pages and not structured_pages:
@@ -152,6 +170,13 @@ This ablation mode does not bound model-facing CSV or provide next_offset; large
         if filtered_stats
         else ""
     )
+    if filtered_stats and structured_pages:
+        stats_parameters += (
+            "- windows (stats only): 1..256 inclusive [start,end] pairs in UTC datetime or epoch ms, "
+            "instead of startMs/endMs. Compute aggregates for all supplied windows in one call; "
+            "first/last also supported. Rows retain zero-based window_index and bounds. "
+            "Page with limit/offset; empty table windows yield no rows.\n"
+        )
     stats_behavior = (
         "apply optional time/TAG filters before computing the requested aggregates; use one stats call instead of reading rows when the requested calculation is available. INT64 aggregate results use decimal strings to preserve values outside the JSON safe-integer range"
         if filtered_stats
@@ -185,22 +210,41 @@ This ablation mode does not bound model-facing CSV or provide next_offset; large
         if rolling_windows
         else ""
     )
+    segments_entry = ("\n- segments: measurement, function=variation (form=core|plateau|low_plateau, optional delta) or session (gapMs); lag (direction=rise|fall) ranks adjacent changes; min_by|max_by locates extreme samples. periodicity ranks cycle lengths in samples by autocorrelation. Default one result for these functions. match compares refStartMs/refEndMs to equal-length windows in startMs/endMs for the same measurement and TAG; returns five ranked UTC intervals and normalized shape distance by default. See segments alone for details.\n- command=segments, function=periodicity: requires measurement (one numeric FIELD); optional startMs/endMs (inclusive UTC datetime or epoch ms), tagName + tagOperator (tagValue for eq/neq/regexp), limit (1..500, default 1), offset (default 0; resume at next_offset)." if segment_functions else "")
+    boundary_entry = (
+        "\n- boundary: verify shape boundaries around an observed core; call boundary alone for its contract."
+        if shape_boundary
+        else ""
+    )
+    expand_contract = (
+        "\n- expand: supply measurement and observed coreStartMs/coreEndMs (inclusive UTC epoch ms). "
+        "Within optional time/TAG bounds extend along the net core direction while adjacent values are strictly monotone. "
+        "Equal endpoints infer each flank independently. "
+        + (
+            "Default: expanded UTC endpoints per entity. Use detail=true for core bounds, counts and both stops (flat, reversal, nonfinite, scope_end)."
+            if progressive_expansion
+            else "Return original/expanded endpoints, core/total counts, and left_stop/right_stop (flat, reversal, nonfinite, scope_end)."
+        )
+        + " A missing endpoint or nonfinite core yields no row."
+        if core_expansion
+        else ""
+    )
     return f"""IoTDB controlled filesystem interface
 
 Fixed object path: {path}
 Output format: csv
 
 Parameters:
-- command (required enum): help, ls, schema, meta, cat, head, tail, count, stats, stat, file{", runs" if predicate_runs else ""}{", cadence" if sampling_cadence else ""}{", rolling" if rolling_windows else ""}
-- startMs (optional integer): inclusive UTC epoch-millisecond lower bound; {stats_filter_scope} only; omitted means no lower bound
-- endMs (optional integer): inclusive UTC epoch-millisecond upper bound; {stats_filter_scope} only; omitted means no upper bound
+- command (required enum): help, ls, schema, meta, cat, head, tail, count, stats, stat, file{", runs" if predicate_runs else ""}{", cadence" if sampling_cadence else ""}{", rolling" if rolling_windows else ""}{", expand" if core_expansion else ""}
+- startMs (optional integer or string): inclusive UTC lower bound; {stats_filter_scope} only; omitted means no lower bound
+- endMs (optional integer or string): inclusive UTC upper bound; {stats_filter_scope} only; omitted means no upper bound
 - measurement (optional string): one FIELD measurement identifier; schema/count/stats/cat/head only; omitted means all applicable columns
-- limit (optional integer): requested page size, 1..500; cat/head/tail only; defaults to 200 for cat/head and 10 for tail
-- offset (optional integer): rows to skip, >=0; cat/head only; omitted means zero
+- limit (optional integer): requested page size, 1..500; cat/head/tail{", windowed stats" if filtered_stats and structured_pages else ""}; defaults to 200 for cat/head and 10 for tail
+- offset (optional integer): rows to skip, >=0; cat/head{", windowed stats" if filtered_stats and structured_pages else ""}; omitted means zero
 - tagName (optional string): TAG column identifier; {stats_filter_scope} only and requires tagOperator
 - tagOperator (optional enum): eq, neq, regexp, is-null, not-null; {stats_filter_scope} only and requires tagName
 - tagValue (optional string): required for eq/neq/regexp and forbidden for is-null/not-null
-{stats_parameters}{runs_contract}{cadence_contract}{rolling_contract}
+{stats_parameters}{runs_contract}{cadence_contract}{rolling_contract}{expand_contract}{boundary_entry}{segments_entry}
 
 Command behavior:
 - help: return this complete contract without starting the IoTDB CLI; no optional parameters
@@ -215,10 +259,56 @@ Command behavior:
 - stat: return filesystem metadata for the fixed path; no optional parameters
 - file: identify the fixed path object type; no optional parameters
 
-Time bounds are integers, not ISO timestamp strings. If both are supplied, startMs must be <= endMs.
+Time bounds accept epoch milliseconds or YYYY-MM-DD HH:MM[:SS[.sss]] in UTC (T separator and Z or +00:00 also accepted). If both are supplied, startMs must be <= endMs.
 {output_contract}
 All calls are read-only and the path cannot be supplied or changed by the caller.
 """
+
+
+UTC_BOUND = re.compile(
+    r"(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})[T ]"
+    r"(?P<time>[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,3}0*)?)?)"
+    r"(?:Z|\+00:00| UTC)?"
+)
+EPOCH = datetime(1970, 1, 1)
+
+
+def normalize_fs_time_bounds(parameters):
+    """Convert public UTC datetime bounds to exact epoch ms without changing caller data."""
+    if not isinstance(parameters, dict):
+        raise ValueError("filesystem parameters must be an object")
+    converted = {}
+    for name in ("startMs", "endMs", "refStartMs", "refEndMs"):
+        value = parameters.get(name)
+        if not isinstance(value, str):
+            continue
+        match = UTC_BOUND.fullmatch(value)
+        if match is None:
+            raise ValueError(f"{name} requires epoch milliseconds or a UTC datetime with millisecond precision")
+        try:
+            delta = datetime.fromisoformat(match["date"] + "T" + match["time"]) - EPOCH
+        except ValueError as exc:
+            raise ValueError(f"{name} contains an invalid UTC date or time") from exc
+        converted[name] = (delta.days * 86400 + delta.seconds) * 1000 + delta.microseconds // 1000
+    return {**parameters, **converted} if converted else parameters
+
+
+def _stats_windows_value(windows):
+    """Render ordered, inclusive pairs for the native stats --windows flag."""
+    if not isinstance(windows, list) or not 1 <= len(windows) <= 256:
+        raise ValueError("windows must contain 1..256 pairs")
+    ranges = []
+    for pair in windows:
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise ValueError("each window must be a [start, end] pair")
+        bounds = normalize_fs_time_bounds(dict(zip(("startMs", "endMs"), pair)))
+        lo, hi = bounds["startMs"], bounds["endMs"]
+        if any(type(v) is not int or not -(2**63) <= v < 2**63 for v in (lo, hi)):
+            raise ValueError("window bounds must be signed 64-bit epoch ms or UTC datetimes")
+        if lo > hi:
+            raise ValueError("window start exceeds end")
+        ranges.append(f"{lo}:{hi}")
+    return ",".join(ranges)
 
 
 def build_typed_filesystem_command(
@@ -230,10 +320,13 @@ def build_typed_filesystem_command(
     predicate_runs=False,
     rolling_windows=False,
     sampling_cadence=False,
+    core_expansion=False,
+    progressive_expansion=False,
+    shape_boundary=False,
+    segment_functions=False,
 ):
     """Validate typed FS arguments and render one deterministic CLI command."""
-    if not isinstance(parameters, dict):
-        raise ValueError("filesystem parameters must be an object")
+    parameters = normalize_fs_time_bounds(parameters)
     allowed_keys = {
         "command",
         "startMs",
@@ -245,8 +338,15 @@ def build_typed_filesystem_command(
         "tagOperator",
         "tagValue",
     }
+    if segment_functions:
+        allowed_keys.update({"refStartMs", "refEndMs"})
+        allowed_keys.update({"function", "direction", "form", "delta", "gapMs", "detail"})
+    if core_expansion:
+        allowed_keys.update({"coreStartMs", "coreEndMs"})
+        if progressive_expansion:
+            allowed_keys.add("detail")
     if filtered_stats:
-        allowed_keys.add("aggregates")
+        allowed_keys.update({"aggregates", "windows"})
     if rolling_windows:
         allowed_keys.update(ROLLING_FLAGS)
     if predicate_runs:
@@ -260,10 +360,22 @@ def build_typed_filesystem_command(
     runs = predicate_runs and command == "runs"
     rolling = rolling_windows and command == "rolling"
     cadence = sampling_cadence and command == "cadence"
-    if not cadence and not rolling and not runs and command not in TYPED_FS_COMMANDS:
+    segments = segment_functions and command == "segments"
+    boundary = shape_boundary and command == "boundary"
+    core_read = boundary or (core_expansion and command == "expand")
+    if (
+        not core_read
+        and not segments
+        and not cadence
+        and not rolling
+        and not runs
+        and command not in TYPED_FS_COMMANDS
+    ):
         raise ValueError("filesystem command is not in the allowed enum")
     path = validate_filesystem_path(path, database)
     optional = {key for key in parameters if key != "command"}
+    if (boundary or segments) and not optional:
+        return None
     if command == "help":
         if optional:
             raise ValueError("help does not accept optional parameters")
@@ -281,6 +393,10 @@ def build_typed_filesystem_command(
             cadenceMs=(1, 2**63 - 1),
             strideSamples=(1, 2**31 - 1),
             top=(1, 500),
+        )
+    if core_read:
+        integer_parameters.update(
+            coreStartMs=(-(2**63), 2**63 - 1), coreEndMs=(-(2**63), 2**63 - 1)
         )
     for name, bounds in integer_parameters.items():
         if name not in parameters:
@@ -317,10 +433,11 @@ def build_typed_filesystem_command(
         raise ValueError("tagValue must be a string")
     if "aggregates" in parameters:
         aggregates = parameters["aggregates"]
+        allowed_aggregates = TYPED_FS_AGGREGATES | ({"first", "last"} if "windows" in parameters else set())
         if (
             not isinstance(aggregates, list)
             or not aggregates
-            or any(item not in TYPED_FS_AGGREGATES for item in aggregates)
+            or any(not isinstance(item, str) or item not in allowed_aggregates for item in aggregates)
             or len(set(aggregates)) != len(aggregates)
         ):
             raise ValueError(
@@ -341,6 +458,12 @@ def build_typed_filesystem_command(
         "tagValue": filter_commands,
         "aggregates": {"stats"},
     }
+    if "windows" in parameters:
+        if "startMs" in parameters or "endMs" in parameters:
+            raise ValueError("windows excludes startMs and endMs")
+        applicability["windows"] = {"stats"}
+        applicability["limit"] = applicability["limit"] | {"stats"}
+        applicability["offset"] = applicability["offset"] | {"stats"}
     if runs:
         for key in (
             "measurement",
@@ -406,7 +529,80 @@ def build_typed_filesystem_command(
             raise ValueError("unknown rolling metric or order")
         if "top" in parameters and parameters.get("order", "time") == "time":
             raise ValueError("top requires asc or desc order")
-    if cadence:
+    if core_read:
+        if not {"measurement", "coreStartMs", "coreEndMs"}.issubset(parameters):
+            raise ValueError(
+                f"{command} requires measurement, coreStartMs and coreEndMs"
+            )
+        lo, hi = parameters["coreStartMs"], parameters["coreEndMs"]
+        if not parameters.get("startMs", lo) <= lo <= hi <= parameters.get("endMs", hi):
+            raise ValueError(
+                f"{command} core must be ordered and inside the selected bounds"
+            )
+        if "detail" in parameters and type(parameters["detail"]) is not bool:
+            raise ValueError("expand detail must be a boolean")
+        applicability.update(
+            coreStartMs={command},
+            coreEndMs={command},
+            detail={"expand"} if progressive_expansion else set(),
+        )
+    if segments:
+        fn = parameters.get("function")
+        if fn == "match":
+            for name in ("refStartMs", "refEndMs", "startMs", "endMs"):
+                value = parameters.get(name)
+                if type(value) is not int or not -(2**63) <= value < 2**63:
+                    raise ValueError("match requires reference and search time bounds")
+            if parameters["refStartMs"] > parameters["refEndMs"]:
+                raise ValueError("refStartMs must be less than or equal to refEndMs")
+            applicability.update(refStartMs={command}, refEndMs={command})
+        if fn not in (
+            "variation",
+            "session",
+            "lag",
+            "min_by",
+            "max_by",
+            "periodicity",
+            "match",
+        ) or not parameters.get("measurement"):
+            raise ValueError("segments requires measurement and a supported function")
+        if "direction" in parameters and fn != "lag":
+            raise ValueError("direction is only supported by lag")
+        if fn == "variation":
+            d = parameters.get("delta", 0)
+            if (
+                type(d) not in (int, float)
+                or not 0 <= d <= 1.7976931348623157e308
+                or not math.isfinite(d)
+            ):
+                raise ValueError("delta must be finite and nonnegative")
+            if (
+                parameters.get("form", "core") not in ("core", "plateau", "low_plateau")
+                or "gapMs" in parameters
+            ):
+                raise ValueError("invalid variation form or gapMs")
+        elif fn in ("lag", "min_by", "max_by", "periodicity", "match"):
+            if any(k in parameters for k in ("form", "delta", "gapMs")):
+                raise ValueError("this segment function does not use window parameters")
+            if fn == "lag" and parameters.get("direction") not in ("rise", "fall"):
+                raise ValueError("lag requires direction=rise or fall")
+        elif (
+            type(parameters.get("gapMs")) is not int
+            or not 0 < parameters["gapMs"] <= 2**63 - 1
+            or any(k in parameters for k in ("form", "delta"))
+        ):
+            raise ValueError(
+                "session requires positive gapMs and accepts no form or delta"
+            )
+        if "detail" in parameters and type(parameters["detail"]) is not bool:
+            raise ValueError("segments detail must be boolean")
+        applicability.update(
+            {
+                k: {command}
+                for k in ("function", "direction", "delta", "form", "gapMs", "detail")
+            }
+        )
+    if cadence or core_read or segments:
         if "measurement" not in parameters:
             raise ValueError("cadence requires measurement")
         for name in (
@@ -419,7 +615,7 @@ def build_typed_filesystem_command(
             "limit",
             "offset",
         ):
-            applicability[name] = applicability[name] | {"cadence"}
+            applicability[name] = applicability[name] | {command}
     unsupported = {
         name for name in optional if command not in applicability.get(name, set())
     }
@@ -439,18 +635,44 @@ def build_typed_filesystem_command(
             raise ValueError("tagValue is forbidden for is-null and not-null")
 
     tokens = [command]
+    if segments:
+        for key, flag in (
+            ("function", "--function"),
+            ("refStartMs", "--ref-start"),
+            ("refEndMs", "--ref-end"),
+            ("direction", "--direction"),
+            ("form", "--form"),
+            ("delta", "--delta"),
+            ("gapMs", "--gap-ms"),
+        ):
+            if key in parameters:
+                tokens.extend([flag, str(parameters[key])])
+    if core_read:
+        tokens.extend(["--core-start", str(lo), "--core-end", str(hi)])
     if rolling:
         for key, flag in ROLLING_FLAGS.items():
             if key in parameters:
                 tokens.extend([flag, str(parameters[key])])
     if command in {"ls", "schema", "meta", "cat", "head", "count", "stats"}:
         tokens.extend(["--format", "csv"])
-    if command in {"tail", "runs", "rolling", "cadence"}:
+    if command in {
+        "tail",
+        "runs",
+        "rolling",
+        "cadence",
+        "expand",
+        "boundary",
+        "segments",
+    }:
         tokens.extend(["--format", "csv"])
     if "measurement" in parameters:
         tokens.extend(
             [
-                "--field" if runs or rolling or cadence else "--measurements",
+                (
+                    "--field"
+                    if runs or rolling or cadence or core_read or segments
+                    else "--measurements"
+                ),
                 parameters["measurement"],
             ]
         )
@@ -466,11 +688,13 @@ def build_typed_filesystem_command(
         tokens.extend(["--start", str(parameters["startMs"])])
     if "endMs" in parameters:
         tokens.extend(["--end", str(parameters["endMs"])])
-    if "limit" in parameters:
+    if "windows" in parameters:
+        tokens.extend(["--windows", _stats_windows_value(parameters["windows"])])
+    if "limit" in parameters and "windows" not in parameters:
         tokens.extend(
             ["-n" if command == "tail" else "--limit", str(parameters["limit"])]
         )
-    if "offset" in parameters:
+    if "offset" in parameters and "windows" not in parameters:
         tokens.extend(["--offset", str(parameters["offset"])])
     if "tagName" in parameters:
         tokens.extend(
@@ -528,6 +752,7 @@ def validate_command(command, arm, database):
                 "--tag-match",
                 "--tag-filter",
                 "--aggregates",
+                "--windows",
             },
             "cat": {
                 "-f",
@@ -542,6 +767,19 @@ def validate_command(command, arm, database):
                 "--tag-match",
                 "--tag-filter",
             },
+            "expand": {
+                "-f",
+                "--format",
+                "--field",
+                "--limit",
+                "--offset",
+                "--start",
+                "--end",
+                "--tag-filter",
+                "--tag-match",
+                "--core-start",
+                "--core-end",
+            },
             "cadence": {
                 "-f",
                 "--format",
@@ -552,6 +790,24 @@ def validate_command(command, arm, database):
                 "--end",
                 "--tag-filter",
                 "--tag-match",
+            },
+            "segments": {
+                "-f",
+                "--format",
+                "--field",
+                "--limit",
+                "--offset",
+                "--start",
+                "--end",
+                "--tag-filter",
+                "--tag-match",
+                "--function",
+                "--ref-start",
+                "--ref-end",
+                "--direction",
+                "--form",
+                "--gap-ms",
+                "--delta",
             },
             "rolling": {
                 "-f",
@@ -610,7 +866,7 @@ def validate_command(command, arm, database):
             "tree": {"-L"},
             "stat": set(),
             "file": set(),
-        }[name]
+        }["expand" if name == "boundary" else name]
         # Parse operands instead of counting strings starting with '/': CAT,
         # HEAD and TAIL accept several paths, and option values can be paths.
         # Restrict the table experiment to its documented field/tag options;

@@ -19,6 +19,7 @@
 
 package org.apache.iotdb.cli.fs.virtualdir;
 
+import org.apache.iotdb.cli.fs.command.FilesystemCommand;
 import org.apache.iotdb.cli.fs.command.ReadOptions;
 import org.apache.iotdb.cli.fs.command.ReductionOptions;
 import org.apache.iotdb.cli.fs.command.TemporalOptions;
@@ -88,6 +89,11 @@ public class VirtualDirectorySchemaProvider implements FilesystemSchemaProvider 
   public void scan(FsPath path, ReadOptions options, boolean descending, RowVisitor visitor)
       throws SQLException {
     delegate.scan(canonicalPath(path), options, descending, visitor);
+  }
+
+  @Override
+  public List<SqlRow> segments(FsPath path, FilesystemCommand command) throws SQLException {
+    return delegate.segments(canonicalPath(path), command);
   }
 
   @Override

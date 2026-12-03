@@ -30,6 +30,7 @@ from dsh_tool_runner import (
     MAX_PAGE_RENDER_BYTES,
     _page_bytes,
     _structured_page,
+    _stats_windows_page,
     execute_request,
 )
 
@@ -68,6 +69,71 @@ class ControlledToolRunnerTest(unittest.TestCase):
                 parameters=command,
             )
         return request
+
+    def test_periodicity_pages_keep_sample_units_and_support_empty_results(self):
+        columns = "tag.site,period_samples,correlation,score,pair_count,sample_count"
+        values = ["a,4,1.0,0.9,36,40", "a,8,1.0,0.8,32,40"]
+        params = {"command": "segments", "measurement": "x", "function": "periodicity"}
+        request = self.request("filesystem", params)
+        request["segmentFunctions"] = True
+        self.cli.write_text(
+            f"#!{sys.executable}\nimport sys\n"
+            "assert '--function periodicity' in sys.argv[-1]\n"
+            f"print({columns!r})\nprint({chr(10).join(values)!r})\n"
+        )
+        page = execute_request(request)["page"]
+        self.assertEqual(list(page)[-1], "rows")
+        self.assertIn("period in samples", page["ranking"])
+        self.assertIn("pair_count / sample_count descending", page["ranking"])
+        self.assertIn("shorter period wins ties", page["ranking"])
+        self.assertIn("detail=true", page["ranking"])
+        self.assertNotIn("field_meanings", page)
+        self.assertEqual(page["query"], "x, all TAGs, inclusive UTC ms [-inf,+inf]")
+        bounds = dict(startMs=0, endMs=99, tagName="site", tagOperator="eq", tagValue="a")
+        scoped = execute_request(dict(request, callId="scoped", parameters=dict(params, **bounds)))["page"]
+        self.assertEqual(scoped["query"], 'x, site eq "a", inclusive UTC ms [0,99]')
+        more = dict(params, **bounds, detail=True, limit=1)
+        expanded = execute_request(dict(request, callId="details", parameters=more))["page"]
+        self.assertEqual(json.loads(expanded["query"].split(" ", 1)[1]), more)
+        fields = dict(zip(expanded["columns"], expanded["field_meanings"]))
+        self.assertIn("pair_count / sample_count", fields["score"])
+        self.assertIn("Pearson", fields["correlation"])
+        for key in ("columns", "rows", "next_offset"):
+            self.assertEqual(scoped[key], expanded[key])
+        later = execute_request(dict(request, callId="later", parameters=dict(more, offset=1)))["page"]
+        self.assertEqual(later["field_meanings"], expanded["field_meanings"])
+        continuation = execute_request(dict(request, callId="next", parameters=dict(params, offset=1)))["page"]
+        self.assertNotIn("field_meanings", continuation)
+        self.assertNotIn("ranking", continuation)
+        self.assertEqual(list(continuation)[-1], "rows")
+        self.assertEqual(page["columns"], columns.split(","))
+        self.assertEqual(page["rows"], [values[0].split(",")])
+        self.assertEqual(page["next_offset"], 1)
+        self.cli.write_text(f"#!{sys.executable}\nprint({columns!r})\n")
+        empty = execute_request(dict(request, callId="empty"))["page"]
+        self.assertEqual(empty["rows"], [])
+        self.assertEqual(empty["columns"], page["columns"])
+        self.assertEqual(empty["ranking"], page["ranking"])
+        for extra in ({"direction": "rise"}, {"form": "plateau"}, {"detail": "true"}):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                execute_request(dict(request, parameters=dict(params, **extra)))
+
+    def test_ranked_change_page_keeps_observed_values_and_core_times(self):
+        (self.root / "stdout.txt").write_text(
+            "first_time,last_time,first_value,last_value,signed_change\n"
+            "1000,2000,9007199254740993,9007199254740990,-3\n"
+            "3000,4000,4,2,-2\n"
+        )
+        page = _structured_page(
+            {"command": "segments", "function": "lag", "direction": "fall"},
+            self.root, compact=True, fixed_path="/d/t.csv",
+        )
+        row = dict(zip(page["columns"],page["rows"][0]))
+        self.assertEqual((row["core_start_ms"],row["core_end_ms"]),("1000","2000"))
+        self.assertEqual(row["first_value"], "9007199254740993")
+        self.assertEqual(row["signed_change"], "-3")
+        self.assertEqual(row["last_sample_utc"], "1970-01-01T00:00:02Z")
+        self.assertEqual(page["next_offset"], 1)
 
     def test_sql_command_is_one_argument_and_model_secrets_are_not_inherited(self):
         command = "SELECT '$(not_a_shell)' FROM task_database.telemetry"
@@ -228,7 +294,7 @@ class ControlledToolRunnerTest(unittest.TestCase):
         self.assertIn(
             "Fixed object path: /task_database/telemetry.csv", result["stdout"]
         )
-        self.assertIn("startMs (optional integer)", result["stdout"])
+        self.assertIn("startMs (optional integer or string)", result["stdout"])
         self.assertIn("tagOperator (optional enum)", result["stdout"])
         artifact = Path(result["artifactDirectory"])
         self.assertEqual(
@@ -396,7 +462,7 @@ class ControlledToolRunnerTest(unittest.TestCase):
         empty = read_page("after", offset=3)
         self.assertEqual(empty["rows"], [])
         self.assertIsNone(empty["next_offset"])
-        self.assertEqual(empty["ranking"], first["ranking"])
+        self.assertNotIn("ranking", empty)
         del params["top"]
         chrono = read_page("chronological", order="time")
         self.assertNotIn("ranking", chrono)
@@ -452,6 +518,111 @@ class ControlledToolRunnerTest(unittest.TestCase):
         ):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 execute_request(dict(request, parameters=dict(parameters, **changes)))
+
+    def test_boundary_contract_and_evidence_are_loaded_on_demand(self):
+        request = dict(
+            self.request("filesystem", {"command": "boundary"}), coreExpansion=True
+        )
+        with self.assertRaises(ValueError):
+            execute_request(request)
+        catalog = execute_request(
+            dict(
+                request,
+                shapeBoundary=True,
+                parameters={"command": "help"},
+                callId="catalog",
+            )
+        )
+        self.assertIn("- boundary:", catalog["stdout"])
+        self.assertNotIn("adverse depth", catalog["stdout"])
+        contract = execute_request(dict(request, shapeBoundary=True, callId="contract"))
+        self.assertIn("adverse depth", contract["stdout"])
+        self.assertIsNone(contract["page"])
+        self.cli.write_text(
+            f"#!{sys.executable}\nimport sys\nassert sys.argv[-1].startswith('boundary ')\n"
+            "print('tag.site,first_time,last_time,left_background_median,right_adverse_depth,right_adverse_steps')\n"
+            "print('a,0,10,2,0.2,1')\n"
+        )
+        params = dict(command="boundary", measurement="x", coreStartMs=2, coreEndMs=4)
+        page = execute_request(
+            dict(request, shapeBoundary=True, parameters=params, callId="calc")
+        )["page"]
+        row = dict(zip(page["columns"], page["rows"][0]))
+        self.assertEqual(row["right_adverse_depth"], "0.2")
+        self.assertEqual(row["first_sample_utc"], "1970-01-01T00:00:00Z")
+        with self.assertRaises(ValueError):
+            execute_request(
+                dict(request, shapeBoundary=True, parameters=dict(params, detail=True))
+            )
+
+    def test_expand_is_opt_in_and_preserves_core_and_stops(self):
+        params = dict(command="expand", measurement="x", coreStartMs=10, coreEndMs=20)
+        request = self.request("filesystem", params)
+        with self.assertRaises(ValueError):
+            execute_request(request)
+        request["coreExpansion"] = True
+        self.cli.write_text(
+            f"#!{sys.executable}\nimport sys\nassert '--core-start 10 --core-end 20' in sys.argv[-1]\n"
+            "print('tag.site,core_start,core_end,core_count,first_time,last_time,sample_count,left_stop,right_stop')\n"
+            "print('a,10,20,2,0,30,4,flat,reversal')\n"
+            "print('b,10,20,2,1,31,4,reversal,flat')\n"
+        )
+        full = execute_request(dict(request, callId="baseline"))["page"]
+        self.assertIn("left_stop", full["columns"])
+        with self.assertRaises(ValueError):
+            execute_request(dict(request, parameters=dict(params, detail=True)))
+        request["progressiveExpansion"] = True
+        page = execute_request(request)["page"]
+        self.assertEqual(
+            page["columns"], ["tag.site", "first_sample_utc", "last_sample_utc"]
+        )
+        self.assertEqual(
+            page["rows"][1],
+            ["b", "1970-01-01T00:00:00.001Z", "1970-01-01T00:00:00.031Z"],
+        )
+        page = execute_request(
+            dict(request, callId="detailed", parameters=dict(params, detail=True))
+        )["page"]
+        row = dict(zip(page["columns"], page["rows"][0]))
+        self.assertEqual(
+            [
+                row[k]
+                for k in (
+                    "core_start",
+                    "core_end",
+                    "core_count",
+                    "sample_count",
+                    "left_stop",
+                    "right_stop",
+                )
+            ],
+            ["10", "20", "2", "4", "flat", "reversal"],
+        )
+        self.assertEqual(row["first_sample_utc"], "1970-01-01T00:00:00Z")
+        for changes in [
+            dict(detail="true"),
+            dict(coreEndMs=9),
+            dict(startMs=11),
+            dict(coreEndMs=True),
+            dict(command="cat"),
+        ]:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                execute_request(dict(request, parameters=dict(params, **changes)))
+
+    def test_expand_empty_core_distinguishes_first_page_from_end_of_pagination(self):
+        params = dict(command="expand", measurement="x", coreStartMs=1, coreEndMs=1)
+        self.cli.write_text(f"#!{sys.executable}\nprint('first_time,last_time')\n")
+        for offset in (0, 1):
+            req = self.request(
+                "filesystem", dict(params, offset=offset), call_id=f"empty-{offset}"
+            )
+            page = execute_request(
+                dict(req, coreExpansion=True, progressiveExpansion=True)
+            )["page"]
+            self.assertEqual(page["rows"], [])
+            self.assertEqual(
+                page.get("status"), "no_matching_core" if offset == 0 else None
+            )
 
     def test_runs_neighbors_survive_page_projection(self):
         params = dict(
@@ -531,6 +702,24 @@ class ControlledToolRunnerTest(unittest.TestCase):
         self.assertIsNone(result["page"])
         self.assertEqual(result["stdout"], "time,device,value\n1000,device_2,20.0\n")
 
+    def test_window_stats_resume_rows_across_entities_and_skip_empty_windows(self):
+        header = "window_index,window_start,window_end,tag.id,field,count,sum\n"
+        data = ("2,10,20,b,v,1,9007199254740993\n"
+                "0,5,5,b,v,1,7\n"
+                "0,5,5,a,v,1,9\n")
+        params = dict(windows=[[5, 5], [6, 6], [10, 20]], limit=2)
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / "stdout.txt").write_text(header + data)
+            first = _stats_windows_page(params, work, "/db/table.csv")
+            self.assertEqual([row[3] for row in first["rows"]], ["a", "b"])
+            self.assertEqual(first["next_offset"], 2)
+            second = _stats_windows_page(dict(params, offset=2), work, "/db/table.csv")
+            self.assertEqual(second["rows"][0], [2, "10", "20", "b", "v", "1", "9007199254740993"])
+            self.assertFalse(second["has_more"])
+            (work / "stdout.txt").write_text(header)
+            self.assertEqual(_stats_windows_page(params, work, "/db/table.csv")["rows"], [])
+
     def test_structured_page_shrinks_at_the_model_byte_budget(self):
         output = self.root / "wide-page"
         output.mkdir()
@@ -538,15 +727,19 @@ class ControlledToolRunnerTest(unittest.TestCase):
             f"{index},device_2,{'x' * 200}" for index in range(500)
         ]
         (output / "stdout.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
-        page = _structured_page(
-            {"command": "cat", "limit": 500, "offset": 1000},
-            output,
-            fixed_path="/db/data.csv",
-        )
-        self.assertLessEqual(_page_bytes(page), MAX_PAGE_RENDER_BYTES)
-        self.assertLess(page["returned_rows"], 500)
-        self.assertTrue(page["has_more"])
-        self.assertEqual(page["next_offset"], 1000 + page["returned_rows"])
+        for offset in (0, 1000):
+            with self.subTest(offset=offset):
+                page = _structured_page(
+                    {"command": "cat", "limit": 500, "offset": offset},
+                    output,
+                    fixed_path="/db/data.csv",
+                )
+                self.assertEqual(list(page)[-1], "rows")
+                self.assertEqual("field_meanings" in page, offset == 0)
+                self.assertLessEqual(_page_bytes(page), MAX_PAGE_RENDER_BYTES)
+                self.assertLess(page["returned_rows"], 500)
+                self.assertTrue(page["has_more"])
+                self.assertEqual(page["next_offset"], offset + page["returned_rows"])
 
     def test_controlled_baseline_selects_only_the_requested_interface(self):
         patch_path, environment = controlled_baseline(
@@ -579,6 +772,8 @@ class ControlledToolRunnerTest(unittest.TestCase):
         self.assertEqual(fs_environment["EXP_FS_STRUCTURED_PAGES"], "true")
         self.assertEqual(fs_environment["EXP_FS_COMPACT_PAGES"], "false")
         self.assertEqual(fs_environment["EXP_FS_FILTERED_STATS"], "false")
+        self.assertEqual(fs_environment["EXP_FS_CORE_EXPANSION"], "false")
+        self.assertEqual(fs_environment["EXP_FS_PROGRESSIVE_EXPANSION"], "false")
         _, raw_environment = controlled_baseline(
             "filesystem",
             "task_database",
@@ -594,11 +789,14 @@ class ControlledToolRunnerTest(unittest.TestCase):
             "task_database",
             self.root / "compact-fs-trial",
             "/experiment/bin/dsh-exp",
+            progressive_expansion=True,
             filesystem_path="/task_database/telemetry.csv",
             compact_pages=True,
         )
         self.assertEqual(compact_environment["EXP_FS_STRUCTURED_PAGES"], "true")
         self.assertEqual(compact_environment["EXP_FS_COMPACT_PAGES"], "true")
+        self.assertEqual(compact_environment["EXP_FS_CORE_EXPANSION"], "true")
+        self.assertEqual(compact_environment["EXP_FS_PROGRESSIVE_EXPANSION"], "true")
         _, stats_environment = controlled_baseline(
             "filesystem",
             "task_database",

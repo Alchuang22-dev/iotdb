@@ -19,6 +19,8 @@
 
 package org.apache.iotdb.cli.fs.provider;
 
+import org.apache.iotdb.cli.fs.command.FilesystemCommandParser;
+import org.apache.iotdb.cli.fs.node.FsColumn;
 import org.apache.iotdb.cli.fs.node.FsNode;
 import org.apache.iotdb.cli.fs.node.FsNodeType;
 import org.apache.iotdb.cli.fs.path.FsPath;
@@ -61,6 +63,174 @@ public class TableFilesystemSchemaProviderTest {
         .when(executor)
         .scan(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any());
     provider = new TableFilesystemSchemaProvider(executor);
+  }
+
+  @Test
+  public void adjacentChangeRanksSignedFinitePairsWithoutLosingIntegerPrecision() throws Exception {
+    String command = "segments /db/t.csv --function lag --field v --direction ";
+    List<FsColumn> schema = List.of(new FsColumn("v", "FIELD", "INT64"));
+    List<SqlRow> input =
+        List.of(
+            SqlRow.of("seg_t", "1", "seg_v", "0"),
+            SqlRow.of("prev_t", "1", "prev_v", "0", "seg_t", "2", "seg_v", "0"),
+            SqlRow.of("prev_t", "2", "prev_v", "0", "seg_t", "3", "seg_v", "NaN"),
+            SqlRow.of("prev_t", "3", "prev_v", "NaN", "seg_t", "4", "seg_v", "0"),
+            SqlRow.of("prev_t", "4", "prev_v", "1", "seg_t", "5", "seg_v", "-1"),
+            SqlRow.of("prev_t", "5", "prev_v", "0", "seg_t", "6", "seg_v", "9007199254740992"),
+            SqlRow.of("prev_t", "6", "prev_v", "0", "seg_t", "7", "seg_v", "9007199254740993"),
+            SqlRow.of("prev_t", "7", "prev_v", "0", "seg_t", "8", "seg_v", "9007199254740993"));
+    when(executor.query(org.mockito.ArgumentMatchers.anyString())).thenReturn(input);
+    List<SqlRow> rises =
+        TableSegments.read(
+            executor, "db.t", schema, FilesystemCommandParser.parse(command + "rise -n 2"));
+    assertEquals(2, rises.size());
+    assertEquals("6", rises.get(0).get("first_time"));
+    assertEquals("7", rises.get(1).get("first_time"));
+    assertEquals("9007199254740993", rises.get(0).get("signed_change"));
+    List<SqlRow> falls =
+        TableSegments.read(
+            executor, "db.t", schema, FilesystemCommandParser.parse(command + "fall"));
+    assertEquals(1, falls.size());
+    assertEquals("-2", falls.get(0).get("signed_change"));
+  }
+
+  @Test
+  public void referenceMatchKeepsChronologicalTiesAndRejectsIncompleteWindows() throws Exception {
+    List<SqlRow> reference =
+        List.of(SqlRow.of("seg_t", "0", "seg_v", "1"), SqlRow.of("seg_t", "1", "seg_v", "2"));
+    List<SqlRow> search =
+        List.of(
+            SqlRow.of("seg_t", "5", "seg_v", "10"),
+            SqlRow.of("seg_t", "6", "seg_v", "20"),
+            SqlRow.of("seg_t", "7", "seg_v", "20"),
+            SqlRow.of("seg_t", "8", "seg_v", null),
+            SqlRow.of("seg_t", "9", "seg_v", "1"),
+            SqlRow.of("seg_t", "11", "seg_v", "3"),
+            SqlRow.of("seg_t", "12", "seg_v", "4"));
+    when(executor.query(org.mockito.ArgumentMatchers.anyString()))
+        .thenReturn(reference)
+        .thenReturn(search);
+    List<SqlRow> hits =
+        TableSegments.read(
+            executor,
+            "db.t",
+            List.of(new FsColumn("v", "FIELD", "DOUBLE")),
+            FilesystemCommandParser.parse(
+                "segments /db/t.csv --function match --field v --ref-start 0 --ref-end 1 --start 5 --end 12"));
+    assertEquals(3, hits.size());
+    assertEquals("5", hits.get(0).get("first_time"));
+    assertEquals("12", hits.get(1).get("last_time"));
+    assertEquals("0.0", hits.get(1).get("distance"));
+    assertEquals("6", hits.get(2).get("first_time"));
+    assertEquals("1.0", hits.get(2).get("distance"));
+  }
+
+  @Test
+  public void periodCandidatesRespectEntityCadenceAndRankTheFundamental() throws Exception {
+    List<SqlRow> input = new java.util.ArrayList<>();
+    for (String tag : List.of("a", "b", "flat", "gap", "missing")) {
+      for (int i = 0; i < 24; i++) {
+        double value = tag.equals("b") ? i % 2 : i % 4;
+        long time = (tag.equals("gap") && i >= 8 ? i + 1 : i) * 10L;
+        input.add(
+            SqlRow.of(
+                "seg_tag0",
+                tag,
+                "seg_t",
+                Long.toString(time),
+                "seg_v",
+                tag.equals("missing") && i == 7
+                    ? null
+                    : Double.toString(tag.equals("flat") ? 1 : value)));
+      }
+    }
+    when(executor.query(org.mockito.ArgumentMatchers.anyString())).thenReturn(input);
+    List<FsColumn> schema =
+        List.of(new FsColumn("id", "TAG", "STRING"), new FsColumn("v", "FIELD", "DOUBLE"));
+    List<SqlRow> hits =
+        TableSegments.read(
+            executor,
+            "db.t",
+            schema,
+            FilesystemCommandParser.parse("segments /db/t.csv --function periodicity --field v"));
+    assertEquals("4", hits.get(0).get("period_samples"));
+    assertEquals("20", hits.get(0).get("pair_count"));
+    assertEquals(1, Double.parseDouble(hits.get(0).get("correlation")), 1e-12);
+    assertEquals(20.0 / 24, Double.parseDouble(hits.get(0).get("score")), 1e-12);
+    assertEquals(
+        "2",
+        hits.stream()
+            .filter(r -> "b".equals(r.get("tag.id")))
+            .findFirst()
+            .get()
+            .get("period_samples"));
+    assertEquals(
+        0, hits.stream().filter(r -> !List.of("a", "b").contains(r.get("tag.id"))).count());
+  }
+
+  @Test
+  public void extremaRankEntityAnchorsAndSkipMissingObservations() throws Exception {
+    when(executor.query(org.mockito.ArgumentMatchers.anyString()))
+        .thenReturn(
+            List.of(
+                SqlRow.of("seg_tag0", "a", "seg_t", "4", "seg_v", "-3"),
+                SqlRow.of("seg_tag0", "b", "seg_t", "9", "seg_v", "2"),
+                SqlRow.of("seg_tag0", "c", "seg_t", null, "seg_v", null)));
+    List<FsColumn> schema =
+        List.of(new FsColumn("v", "FIELD", "DOUBLE"), new FsColumn("id", "TAG", "STRING"));
+    for (String fn : List.of("min_by", "max_by")) {
+      List<SqlRow> rows =
+          TableSegments.read(
+              executor,
+              "db.t",
+              schema,
+              FilesystemCommandParser.parse("segments /db/t.csv --function " + fn + " --field v"));
+      assertEquals(2, rows.size());
+      SqlRow first = rows.get(0);
+      assertEquals(fn.equals("min_by") ? "a" : "b", first.get("tag.id"));
+      assertEquals(first.get("first_time"), first.get("last_time"));
+    }
+  }
+
+  @Test
+  public void segmentRankingKeepsEqualDurationsAndSeparatesEntities() throws Exception {
+    List<SqlRow> input = new java.util.ArrayList<>();
+    for (String tag : java.util.Arrays.asList("a", "b")) {
+      int[] values = {8, 8, 5, 2, 2, 2, 4, 8, 8};
+      for (int i = 0; i < values.length; i++) {
+        input.add(
+            SqlRow.of(
+                "seg_t",
+                Integer.toString(i),
+                "seg_v",
+                Integer.toString(values[i]),
+                "seg_w",
+                Integer.toString(values[i]),
+                "seg_tag0",
+                tag));
+      }
+    }
+    when(executor.query(org.mockito.ArgumentMatchers.startsWith("SELECT CAST("))).thenReturn(input);
+    List<FsColumn> schema =
+        java.util.Arrays.asList(
+            new FsColumn("v", "FIELD", "DOUBLE"), new FsColumn("tag", "TAG", "STRING"));
+    List<SqlRow> result =
+        TableSegments.read(
+            executor,
+            "db.tbl",
+            schema,
+            FilesystemCommandParser.parse(
+                "segments /db/tbl.csv --function variation --form low_plateau --field v"));
+    assertEquals(2, result.size());
+    assertEquals("a", result.get(0).get("tag.tag"));
+    assertEquals("b", result.get(1).get("tag.tag"));
+    for (SqlRow row : result) {
+      assertEquals("2", row.get("first_time"));
+      assertEquals("6", row.get("last_time"));
+      assertEquals("3", row.get("core_start"));
+      assertEquals("5", row.get("core_end"));
+      assertEquals("2", row.get("duration_ties"));
+    }
   }
 
   @Test

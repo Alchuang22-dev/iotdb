@@ -149,7 +149,7 @@ public final class ReadOptions {
     private final long start;
     private final long end;
 
-    private Window(long start, long end) {
+    Window(long start, long end) {
       this.start = start;
       this.end = end;
     }

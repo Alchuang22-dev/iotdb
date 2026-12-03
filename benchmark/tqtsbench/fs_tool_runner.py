@@ -292,6 +292,64 @@ def resource_metrics(text):
     return values
 
 
+PAGE_CONTRACTS = {
+    "cat": "time is UTC epoch ms; other columns are source observations; null means missing.",
+    "head": "time is UTC epoch ms; other columns are source observations; null means missing.",
+    "tail": "Last samples in chronological order; time is UTC epoch ms, null means missing.",
+    "gaps": "Per entity/window: previous_at and observed_at are consecutive non-null sample times (UTC ms); gap_ms is their difference. selected_as identifies first/last/min/max; earliest tied extreme.",
+    "sessions": "Per entity: session_index starts at 0; session_start/end are inclusive UTC ms. count/avg/first/last summarize non-null observations. Split when spacing exceeds gap_ms.",
+    "extreme": "Per entity/window: observed_at is the earliest UTC ms attaining the requested min/max; extreme_value and value.* are values on that sample. Window bounds inclusive.",
+    "windows": "Zero-based window_index; nominal bounds are half-open, window_start/end are effective inclusive UTC ms. Local labels use the requested timezone.",
+    "reduce": "One row per selected group/window. Endpoint times are UTC ms; delta=last-first, elapsed_ms=last_at-first_at, rate_per_ms=delta/elapsed_ms. Decimal results are strings; null for undefined rates.",
+}
+
+
+def filesystem_page(args, rows, package):
+    command = args["command"]
+    offset = args.get("offset", 0)
+    limit = args.get("limit", 10 if command == "tail" else 200)
+    header = {}
+    if offset == 0:
+        scope = {k: v for k, v in args.items() if k not in {"limit", "offset"}}
+        if command != "windows":
+            scope.setdefault("path", "/root/" + package)
+        header = {"query": scope, "field_contract": PAGE_CONTRACTS[command]}
+        if command == "reduce" and "rank_by" in args:
+            header["ranking"] = (
+                f"{args['rank_by']} {args.get('order', 'desc')} across groups, null last; "
+                "ties by window index then entity; top applied before pagination"
+            )
+
+
+    def page(count):
+        selected = rows[:count]
+        meta = dict(header)
+        if offset == 0:
+            meta["columns"] = list(dict.fromkeys(k for row in selected for k in row))
+        more = command in PAGED and count < len(rows)
+        return {**meta, "offset": offset, "limit": limit, "returned_rows": count,
+                "has_more": more, "next_offset": offset + count if more else None,
+                "is_error": False, "rows": selected}
+
+    high = min(limit, len(rows))
+    result = page(high)
+    if len(json.dumps(result, ensure_ascii=False)) <= 40000:
+        return result
+    if command == "tail":
+        raise ValueError("Tail page exceeds output budget; use a smaller limit")
+    # Include schema and cursors in the budget, even for sparse or wide rows.
+    low = 0
+    while low < high:
+        mid = (low + high + 1) // 2
+        if len(json.dumps(page(mid), ensure_ascii=False)) <= 40000:
+            low = mid
+        else:
+            high = mid - 1
+    if low == 0:
+        raise ValueError("Page header or first row exceeds output budget; narrow the request")
+    return page(low)
+
+
 def execute(config, request):
     args, kind = request["arguments"], request["kind"]
     folder = Path(config["output"]) / ("call-"+hashlib.sha256(request["callId"].encode()).hexdigest()[:20])
@@ -343,17 +401,7 @@ def execute(config, request):
                 payload={"stdout":raw[:40000],"stderr":"\n".join(line for line in stderr.splitlines() if not line.startswith("Picked up _JAVA_OPTIONS:"))[:2000],"truncated":len(raw)>40000,"is_error":error,"exit_code":proc.returncode,"timed_out":timed_out}
                 if not error and args["command"] in PAGED | {"tail"}:
                     rows=[json.loads(line) for line in raw.splitlines() if line.strip()]
-                    limit=args.get("limit",10 if args["command"]=="tail" else 200)
-                    selected=rows[:limit]
-                    while selected and len(json.dumps(selected,ensure_ascii=False))>38000:
-                        selected.pop()
-                    if rows and not selected:
-                        raise ValueError("One row exceeds output budget; select fewer measurements")
-                    if args["command"]=="tail" and len(selected)<len(rows):
-                        raise ValueError("Tail page exceeds output budget; use a smaller limit")
-                    offset=args.get("offset",0)
-                    more=args["command"] in PAGED and len(selected)<len(rows)
-                    payload={"rows":selected,"offset":offset,"returned_rows":len(selected),"has_more":more,"next_offset":offset+len(selected) if more else None,"is_error":False}
+                    payload=filesystem_page(args, rows, config["package"])
                 if payload.get("truncated"):
                     payload["continuation"]="Narrow the path or parameters. Raw output is retained offline and cannot be opened by the agent."
         else:

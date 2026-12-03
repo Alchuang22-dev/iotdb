@@ -90,6 +90,11 @@
         structuredPages: !!js process.env.EXP_FS_STRUCTURED_PAGES
         compactPages: !!js process.env.EXP_FS_COMPACT_PAGES
         samplingCadence: !!js process.env.EXP_FS_SAMPLING_CADENCE
+        progressiveExpansion: !!js process.env.EXP_FS_PROGRESSIVE_EXPANSION
+        segmentFunctions: !!js process.env.EXP_FS_SEGMENT_FUNCTIONS
+        segmentRouting: !!js process.env.EXP_FS_SEGMENT_ROUTING
+        shapeBoundary: !!js process.env.EXP_FS_SHAPE_BOUNDARY
+        coreExpansion: !!js process.env.EXP_FS_CORE_EXPANSION
         rollingWindows: !!js process.env.EXP_FS_ROLLING_WINDOWS
         predicateRuns: !!js process.env.EXP_FS_PREDICATE_RUNS
         filteredStats: !!js process.env.EXP_FS_FILTERED_STATS

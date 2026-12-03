@@ -27,6 +27,8 @@ import java.util.Locale;
 /** Explicit entity-local semantics shared by native temporal commands. */
 public final class TemporalOptions {
   public enum Mode {
+    BOUNDARY,
+    EXPAND,
     CADENCE,
     ROLLING,
     RUNS,
@@ -56,6 +58,7 @@ public final class TemporalOptions {
   private final RollingOptions rolling;
   private final Comparison comparison;
   private final BigDecimal threshold;
+  private final ReadOptions.Window core;
   private final Mode mode;
   private final ReadOptions read;
   private final String field;
@@ -63,7 +66,7 @@ public final class TemporalOptions {
   private final long gap;
 
   public TemporalOptions(Mode mode, ReadOptions read, String field, String extremum, long gap) {
-    this(mode, read, field, extremum, gap, "", "", false, Neighbors.NONE, null);
+    this(mode, read, field, extremum, gap, "", "", false, Neighbors.NONE, null, null);
   }
 
   private TemporalOptions(
@@ -76,7 +79,17 @@ public final class TemporalOptions {
       String bound,
       boolean descendingRuns,
       Neighbors neighbors,
-      RollingOptions rolling) {
+      RollingOptions rolling,
+      ReadOptions.Window core) {
+    if (mode == Mode.BOUNDARY && core == null)
+      throw new IllegalArgumentException(
+          FsTemporalMessages
+              .EXCEPTION_BOUNDARY_REQUIRES_ORDERED_CORE_SAMPLE_TIMES_INSIDE_THE_SELECTED_BOUNDS_4258FD43);
+    if (mode == Mode.EXPAND && core == null)
+      throw new IllegalArgumentException(
+          FsTemporalMessages
+              .EXCEPTION_EXPAND_REQUIRES_ORDERED_CORE_SAMPLE_TIMES_INSIDE_THE_SELECTED_BOUNDS_5EE69B17);
+    this.core = core;
     if (mode == Mode.ROLLING && rolling == null) throw RollingOptions.invalid();
     this.rolling = rolling;
     this.descendingRuns = descendingRuns;
@@ -150,7 +163,36 @@ public final class TemporalOptions {
         command.optionValue("--threshold", ""),
         descendingRuns,
         neighbors,
-        command.getType() == FilesystemCommand.Type.ROLLING ? new RollingOptions(command) : null);
+        command.getType() == FilesystemCommand.Type.ROLLING ? new RollingOptions(command) : null,
+        command.getType() == FilesystemCommand.Type.EXPAND
+                || command.getType() == FilesystemCommand.Type.BOUNDARY
+            ? parseCore(command)
+            : null);
+  }
+
+  private static ReadOptions.Window parseCore(FilesystemCommand command) {
+    ReadOptions read = command.getReadOptions();
+    try {
+      long start = Long.parseLong(command.optionValue("--core-start", ""));
+      long end = Long.parseLong(command.optionValue("--core-end", ""));
+      if (start <= end
+          && (read.getStart() == null || start >= read.getStart())
+          && (read.getEnd() == null || end <= read.getEnd()))
+        return new ReadOptions.Window(start, end);
+    } catch (NumberFormatException ignored) {
+      // The same contract applies to missing and malformed bounds.
+    }
+    if (command.getType() == FilesystemCommand.Type.BOUNDARY)
+      throw new IllegalArgumentException(
+          FsTemporalMessages
+              .EXCEPTION_BOUNDARY_REQUIRES_ORDERED_CORE_SAMPLE_TIMES_INSIDE_THE_SELECTED_BOUNDS_4258FD43);
+    throw new IllegalArgumentException(
+        FsTemporalMessages
+            .EXCEPTION_EXPAND_REQUIRES_ORDERED_CORE_SAMPLE_TIMES_INSIDE_THE_SELECTED_BOUNDS_5EE69B17);
+  }
+
+  public ReadOptions.Window getCore() {
+    return core;
   }
 
   public static IllegalArgumentException invalid() {

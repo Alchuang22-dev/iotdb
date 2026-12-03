@@ -20,6 +20,7 @@
 package org.apache.iotdb.cli.fs.provider;
 
 import org.apache.iotdb.cli.fs.FsRowRenderer;
+import org.apache.iotdb.cli.fs.command.FilesystemCommand;
 import org.apache.iotdb.cli.fs.command.ReadOptions;
 import org.apache.iotdb.cli.fs.command.ReductionOptions;
 import org.apache.iotdb.cli.fs.command.TemporalOptions;
@@ -203,6 +204,12 @@ public class TableFilesystemSchemaProvider implements FilesystemSchemaProvider {
     }
     ensureExists(path, file);
     return file;
+  }
+
+  @Override
+  public List<SqlRow> segments(FsPath path, FilesystemCommand command) throws SQLException {
+    TableFileRef file = tableFile(path);
+    return TableSegments.read(executor, file.toTablePath(), columns(file), command);
   }
 
   @Override

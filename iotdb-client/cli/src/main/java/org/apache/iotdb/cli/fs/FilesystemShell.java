@@ -86,6 +86,9 @@ public class FilesystemShell {
           "schema",
           "stats",
           "gaps",
+          "segments",
+          "boundary",
+          "expand",
           "cadence",
           "rolling",
           "runs",
@@ -169,12 +172,15 @@ public class FilesystemShell {
           printNode(node);
         }
         return true;
+      case SEGMENTS:
       case WINDOWS:
       case REDUCE:
         List<SqlRow> reduced =
             command.getType() == FilesystemCommand.Type.WINDOWS
                 ? WindowGrid.from(command).rows()
-                : provider.reduce(resolve(command.getPath()), ReductionOptions.from(command));
+                : command.getType() == FilesystemCommand.Type.SEGMENTS
+                    ? provider.segments(resolve(command.getPath()), command)
+                    : provider.reduce(resolve(command.getPath()), ReductionOptions.from(command));
         ReadOptions reductionRead = command.getReadOptions();
         int from = (int) Math.min(reduced.size(), reductionRead.getOffset());
         int to =
@@ -183,11 +189,15 @@ public class FilesystemShell {
                 : (int) Math.min(reduced.size(), from + reductionRead.getLimit());
         FsRowRenderer.print(
             ctx.getOut(),
-            resultColumns(reduced),
+            command.getType() == FilesystemCommand.Type.SEGMENTS && reduced.isEmpty()
+                ? emptySegmentColumns(resolve(command.getPath()), command)
+                : resultColumns(reduced),
             reduced.subList(from, to),
             reductionRead.getFormat());
         return true;
       case GAPS:
+      case BOUNDARY:
+      case EXPAND:
       case CADENCE:
       case ROLLING:
       case RUNS:
@@ -963,6 +973,50 @@ public class FilesystemShell {
       selected.add(new SqlRow(cells, types));
     }
     return selected;
+  }
+
+  private List<FsColumn> emptySegmentColumns(FsPath path, FilesystemCommand command)
+      throws SQLException {
+    List<FsColumn> result = new ArrayList<>();
+    for (FsColumn col : provider.columns(path))
+      if ("TAG".equals(col.getCategory()))
+        result.add(new FsColumn("tag." + col.getName(), "TAG", col.getDataType()));
+    String fn = command.optionValue("--function", "");
+    if (fn.equals("match")) {
+      result.add(new FsColumn("first_time", "FIELD", "INT64"));
+      result.add(new FsColumn("last_time", "FIELD", "INT64"));
+      result.add(new FsColumn("distance", "FIELD", "DOUBLE"));
+      return result;
+    }
+    if (fn.equals("periodicity")) {
+      for (String name :
+          java.util.Arrays.asList(
+              "period_samples", "correlation", "score", "pair_count", "sample_count"))
+        result.add(
+            new FsColumn(
+                name,
+                "FIELD",
+                name.equals("correlation") || name.equals("score") ? "DOUBLE" : "INT64"));
+      return result;
+    }
+    if (fn.equals("lag") || fn.equals("min_by") || fn.equals("max_by")) {
+      result.add(new FsColumn("first_time", "FIELD", "INT64"));
+      result.add(new FsColumn("last_time", "FIELD", "INT64"));
+      result.add(new FsColumn("first_value", "FIELD", "STRING"));
+      result.add(new FsColumn("last_value", "FIELD", "STRING"));
+      if (fn.equals("lag")) result.add(new FsColumn("signed_change", "FIELD", "STRING"));
+      return result;
+    }
+    for (String name :
+        java.util.Arrays.asList(
+            "first_time",
+            "last_time",
+            "duration_ms",
+            "duration_ties",
+            "core_start",
+            "core_end",
+            "sample_count")) result.add(new FsColumn(name, "FIELD", "INT64"));
+    return result;
   }
 
   private static List<FsColumn> resultColumns(List<SqlRow> rows) {

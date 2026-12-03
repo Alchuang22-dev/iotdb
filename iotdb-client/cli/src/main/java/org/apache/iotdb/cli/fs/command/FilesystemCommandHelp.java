@@ -93,6 +93,40 @@ public final class FilesystemCommandHelp {
         FsHelpMessages.GAPS,
         "gaps /root/db/device --field value --windows 0:3599999,3600000:7199999 -f ndjson");
     add(
+        "segments",
+        "segments path --function variation|session|lag|min_by|max_by|periodicity|match --field field [--ref-start ms --ref-end ms] [--direction rise|fall] [--form core|plateau|low_plateau] [--delta number | --gap-ms ms] [-n count] "
+            + TEMPORAL_READ,
+        new String[] {
+          FsTemporalMessages
+              .MESSAGE_RANK_TABLE_SEGMENTS_BY_ELAPSED_TIME_USING_VARIATION_OR_SESSION_PLATEAU_FORMS_INCLUDE_MONOTONE_FLANKS_4975A102,
+          FsTemporalMessages
+              .MESSAGE_LAG_RANKS_OBSERVED_ADJACENT_RISES_OR_FALLS_BY_SIGNED_CHANGE_MIN_BY_AND_MAX_BY_LOCATE_AN_OBSERVED_EXTREMUM_PER_ENTITY_F88F5D23,
+          FsTemporalMessages
+              .MESSAGE_MATCH_A_REFERENCE_INTERVAL_TO_REGULAR_WINDOWS_IN_THE_SAME_FIELD_AND_ENTITY_BY_NORMALIZED_SAMPLE_SHAPE_5107F38E,
+          FsTemporalMessages
+              .MESSAGE_RANK_POSITIVE_AUTOCORRELATION_PEAKS_IN_SAMPLE_UNITS_FOR_REGULARLY_SPACED_FINITE_OBSERVATIONS_E457E225
+        },
+        "segments /db1/table1.csv --function variation --field temperature --form plateau -n 1");
+    add(
+        "boundary",
+        "boundary path --field field --core-start ms --core-end ms [-n count] " + TEMPORAL_READ,
+        new String[] {
+          FsTemporalMessages.MESSAGE_VERIFY_SHAPE_BOUNDARIES_AROUND_AN_OBSERVED_CORE_B12CD972,
+          FsTemporalMessages
+              .MESSAGE_INSPECT_UP_TO_512_OBSERVATIONS_PER_FLANK_EXCLUDE_AN_ADDED_ENDPOINT_TIED_TO_EXTERIOR_BACKGROUND_BRIDGE_BRIEF_REVERSALS_ONLY_ON_RECOVERY_WITHIN_LOCAL_VARIATION_REPORT_BOUNDS_STOPPING_EVIDENCE_AND_EXTERIOR_MEDIANS_DB57501D
+        },
+        "boundary /db1/table1.csv --field temperature --core-start 1000 --core-end 2000 -f csv");
+    add(
+        "expand",
+        "expand path --field field --core-start ms --core-end ms [-n count] " + TEMPORAL_READ,
+        new String[] {
+          FsTemporalMessages
+              .MESSAGE_EXTEND_AN_OBSERVED_CORE_ALONG_STRICTLY_MONOTONE_FLANKS_123C5036,
+          FsTemporalMessages
+              .MESSAGE_USE_THE_NET_CORE_DIRECTION_OR_INFER_EACH_FLANK_SEPARATELY_FOR_LEVEL_ENDPOINTS_REPORT_ORIGINAL_AND_EXPANDED_BOUNDS_COUNTS_AND_STOP_REASONS_PER_ENTITY_MISSING_CORE_ENDPOINTS_OR_NONFINITE_CORE_SAMPLES_YIELD_NO_ROW_A0F14601
+        },
+        "expand /db1/table1.csv --field temperature --core-start 1000 --core-end 2000 -f csv");
+    add(
         "cadence",
         "cadence path --field field [-n count] " + TEMPORAL_READ,
         new String[] {

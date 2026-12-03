@@ -19,6 +19,7 @@
 
 package org.apache.iotdb.cli.fs.provider;
 
+import org.apache.iotdb.cli.fs.command.FilesystemCommand;
 import org.apache.iotdb.cli.fs.command.ReadOptions;
 import org.apache.iotdb.cli.fs.command.ReductionOptions;
 import org.apache.iotdb.cli.fs.command.TemporalOptions;
@@ -104,6 +105,10 @@ public interface FilesystemSchemaProvider {
   /** Entity-local temporal computation; output can stop a session stream at a page boundary. */
   default void temporal(FsPath path, TemporalOptions options, RowVisitor visitor)
       throws SQLException {
+    throw new SQLException(CliMessages.NOT_SUPPORTED_YET);
+  }
+
+  default List<SqlRow> segments(FsPath path, FilesystemCommand command) throws SQLException {
     throw new SQLException(CliMessages.NOT_SUPPORTED_YET);
   }
 

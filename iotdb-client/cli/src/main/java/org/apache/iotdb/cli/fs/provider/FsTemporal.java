@@ -47,6 +47,24 @@ public final class FsTemporal {
     for (FsColumn c : schema) if ("TAG".equals(c.getCategory())) names.add("tag." + c.getName());
     names.add("field");
     switch (options.getMode()) {
+      case BOUNDARY:
+      case EXPAND:
+        names.addAll(
+            Arrays.asList(
+                "core_start",
+                "core_end",
+                "core_count",
+                "first_time",
+                "last_time",
+                "sample_count",
+                "left_stop",
+                "right_stop"));
+        if (options.getMode() == TemporalOptions.Mode.BOUNDARY)
+          for (String side : Arrays.asList("left_", "right_"))
+            for (String key :
+                Arrays.asList("background_median", "bridges", "adverse_depth", "adverse_steps"))
+              names.add(side + key);
+        break;
       case CADENCE:
         names.addAll(
             Arrays.asList(
@@ -210,8 +228,13 @@ public final class FsTemporal {
       boolean runs = options.getMode() == TemporalOptions.Mode.RUNS;
       boolean rolling = options.getMode() == TemporalOptions.Mode.ROLLING;
       boolean cadence = options.getMode() == TemporalOptions.Mode.CADENCE;
-      if (!rolling && !runs && !cadence && value == null) return true;
-      if (!rolling && !runs && !cadence && options.getMode() != TemporalOptions.Mode.GAPS) {
+      boolean expand = options.getCore() != null;
+      if (!expand && !rolling && !runs && !cadence && value == null) return true;
+      if (!expand
+          && !rolling
+          && !runs
+          && !cadence
+          && options.getMode() != TemporalOptions.Mode.GAPS) {
         try {
           new BigDecimal(value);
         } catch (NumberFormatException e) {
@@ -233,6 +256,12 @@ public final class FsTemporal {
             FsTemporalMessages
                 .EXCEPTION_ANALYSIS_REQUIRES_STRICTLY_INCREASING_TIMESTAMPS_WITHIN_EACH_ENTITY_655D0DE5);
       switch (options.getMode()) {
+        case BOUNDARY:
+          group.boundary.add(time, value);
+          break;
+        case EXPAND:
+          group.expansion.add(time, value);
+          break;
         case CADENCE:
           if (group.count++ == 0) group.start = time;
           else {
@@ -373,6 +402,14 @@ public final class FsTemporal {
           emit(group.cadenceRow());
           continue;
         }
+        if (group.boundary != null) {
+          if (group.boundary.complete()) emit(group.boundaryRow());
+          continue;
+        }
+        if (group.expansion != null) {
+          if (group.expansion.complete()) emit(group.expansionRow());
+          continue;
+        }
         if (group.rolling != null) {
           for (RollingWindow.SampleResult result : group.rolling.ranked()) {
             emit(group.rollingRow(result));
@@ -433,6 +470,8 @@ public final class FsTemporal {
     final class Group {
       final List<String> key;
       final RollingWindow rolling;
+      final MonotoneExpansion expansion;
+      final ShapeBoundary boundary;
       Run open;
       Long previous;
       String previousValue;
@@ -444,6 +483,14 @@ public final class FsTemporal {
 
       Group(List<String> key) {
         this.key = key;
+        expansion =
+            options.getMode() == TemporalOptions.Mode.EXPAND
+                ? new MonotoneExpansion(options.getCore())
+                : null;
+        boundary =
+            options.getMode() == TemporalOptions.Mode.BOUNDARY
+                ? new ShapeBoundary(options.getCore())
+                : null;
         rolling = options.getRolling() == null ? null : new RollingWindow(options.getRolling());
         for (int i = 0; i < windows(); i++) {
           gaps.add(new GapState());
@@ -459,6 +506,44 @@ public final class FsTemporal {
         for (int i = 0; i < tags.size(); i++) row.put("tag." + tags.get(i).getName(), key.get(i));
         row.put("field", options.getField());
         return row;
+      }
+
+      SqlRow boundaryRow() {
+        ShapeBoundary.Flank left = boundary.left(), right = boundary.right();
+        Result row = base();
+        row.put("core_start", Long.toString(options.getCore().getStart()), "INT64");
+        row.put("core_end", Long.toString(options.getCore().getEnd()), "INT64");
+        row.put("core_count", Long.toString(boundary.count), "INT64");
+        row.put("first_time", Long.toString(left.time), "INT64");
+        row.put("last_time", Long.toString(right.time), "INT64");
+        row.put("sample_count", Long.toString(boundary.count + left.added + right.added), "INT64");
+        row.put("left_stop", left.stop);
+        row.put("right_stop", right.stop);
+        boundaryEvidence(row, "left_", left);
+        boundaryEvidence(row, "right_", right);
+        return row.row();
+      }
+
+      void boundaryEvidence(Result row, String side, ShapeBoundary.Flank flank) {
+        row.put(
+            side + "background_median",
+            flank.background == null ? null : flank.background.toString());
+        row.put(side + "bridges", Integer.toString(flank.bridges), "INT32");
+        row.put(side + "adverse_depth", flank.depth.toString());
+        row.put(side + "adverse_steps", Integer.toString(flank.adverseSteps), "INT32");
+      }
+
+      SqlRow expansionRow() {
+        Result row = base();
+        row.put("core_start", Long.toString(options.getCore().getStart()), "INT64");
+        row.put("core_end", Long.toString(options.getCore().getEnd()), "INT64");
+        row.put("core_count", Long.toString(expansion.coreCount), "INT64");
+        row.put("first_time", Long.toString(expansion.left), "INT64");
+        row.put("last_time", Long.toString(expansion.right), "INT64");
+        row.put("sample_count", Long.toString(expansion.sampleCount), "INT64");
+        row.put("left_stop", expansion.leftStop);
+        row.put("right_stop", expansion.rightStop);
+        return row.row();
       }
 
       SqlRow cadenceRow() {

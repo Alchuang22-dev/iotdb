@@ -722,6 +722,11 @@ def controlled_baseline(
     rolling_windows=False,
     sampling_cadence=False,
     fs_session_entry="help",
+    core_expansion=False,
+    progressive_expansion=False,
+    shape_boundary=False,
+    segment_functions=False,
+    segment_routing=False,
 ):
     """Return the final baseline patch and process environment for one trial."""
     if arm not in {"sql", "filesystem"}:
@@ -733,6 +738,22 @@ def controlled_baseline(
             raise ValueError("structured_pages must be a boolean")
         if type(compact_pages) is not bool:
             raise ValueError("compact_pages must be a boolean")
+        if (
+            type(segment_functions) is not bool
+            or type(segment_routing) is not bool
+            or (segment_routing and not segment_functions)
+            or (segment_functions and not structured_pages)
+        ):
+            raise ValueError("segment routing requires structured segment functions")
+        if type(shape_boundary) is not bool:
+            raise ValueError("shape_boundary must be a boolean")
+        if type(progressive_expansion) is not bool:
+            raise ValueError("progressive_expansion must be a boolean")
+        if type(core_expansion) is not bool or (
+            (core_expansion or progressive_expansion or shape_boundary)
+            and not structured_pages
+        ):
+            raise ValueError("core_expansion requires a boolean and structured pages")
         if type(sampling_cadence) is not bool or (sampling_cadence and not rolling_windows):
             raise ValueError("sampling_cadence requires rolling windows")
         if type(rolling_windows) is not bool or (
@@ -794,6 +815,11 @@ def controlled_baseline(
         environment["EXP_TASK_FS_PATH"] = filesystem_path
         environment["EXP_FS_STRUCTURED_PAGES"] = str(structured_pages).lower()
         environment["EXP_FS_COMPACT_PAGES"] = str(compact_pages).lower()
+        environment["EXP_FS_PROGRESSIVE_EXPANSION"] = str(progressive_expansion).lower()
+        environment["EXP_FS_SEGMENT_FUNCTIONS"] = str(segment_functions).lower()
+        environment["EXP_FS_SEGMENT_ROUTING"] = str(segment_routing).lower()
+        environment["EXP_FS_SHAPE_BOUNDARY"] = str(shape_boundary).lower()
+        environment["EXP_FS_CORE_EXPANSION"] = str(core_expansion or progressive_expansion or shape_boundary).lower()
         environment["EXP_FS_SAMPLING_CADENCE"] = str(sampling_cadence).lower()
         environment["EXP_FS_ROLLING_WINDOWS"] = str(rolling_windows).lower()
         environment["EXP_FS_PREDICATE_RUNS"] = str(predicate_runs).lower()
@@ -826,9 +852,36 @@ def main(argv=None):
         default="page",
         help="filesystem result mode used for output-format ablations",
     )
+    parser.add_argument(
+        "--fs-core-expansion",
+        action="store_true",
+        help="expose the expand command in structured FS sessions",
+    )
+    parser.add_argument(
+        "--fs-progressive-expansion",
+        action="store_true",
+        help="enable experimental endpoint-first expand output",
+    )
+    parser.add_argument("--fs-segment-functions", action="store_true")
+    parser.add_argument("--fs-segment-routing", action="store_true")
+    parser.add_argument(
+        "--fs-shape-boundary",
+        action="store_true",
+        help="expose optional local shape boundary verification",
+    )
     parser.add_argument("--iotdb-cli", type=Path, help="absolute SQL/FS CLI wrapper")
     parser.add_argument("--tool-python", type=Path, help="Python for the tool runner")
     args = parser.parse_args(argv)
+    if (
+        args.fs_progressive_expansion
+        or args.fs_core_expansion
+        or args.fs_shape_boundary
+    ) and (args.baseline != "filesystem" or args.fs_output_mode == "raw"):
+        parser.error("expand options require a structured filesystem baseline")
+    if (args.fs_segment_functions or args.fs_segment_routing) and (
+        args.baseline != "filesystem" or args.fs_output_mode == "raw"
+    ):
+        parser.error("segment functions require a structured filesystem baseline")
     patches = list(args.patch)
     environment = None
     expected_tool = None
@@ -847,6 +900,11 @@ def main(argv=None):
             args.fs_output_mode != "raw",
             args.fs_output_mode in {"compact", "filtered-stats"},
             args.fs_output_mode == "filtered-stats",
+            core_expansion=args.fs_core_expansion,
+            progressive_expansion=args.fs_progressive_expansion,
+            shape_boundary=args.fs_shape_boundary,
+            segment_functions=args.fs_segment_functions or args.fs_segment_routing,
+            segment_routing=args.fs_segment_routing,
         )
         patches.append(patch)
         expected_tool = "iotdb_sql" if args.baseline == "sql" else "iotdb_fs"
