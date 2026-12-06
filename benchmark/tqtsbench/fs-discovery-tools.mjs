@@ -52,6 +52,11 @@ export async function apply(ctx, config) {
         } : {}),
         path: { type: 'string', description: 'Not used for windows. Absolute virtual path inside assigned /root/database. Default assigned root. No local paths or .csv suffix for Tree model.' },
         paths: { type: 'array', items: { type: 'string' }, description: 'For paste (2..8) or join (exactly 2) only; absolute virtual paths.' },
+        where: { type: 'object', additionalProperties: false, description: 'Device cat: numeric measurement condition before projection and pagination.', properties: {
+          field: { type: 'string', required: true },
+          op: { type: 'string', enum: ['eq', 'ne', 'lt', 'le', 'gt', 'ge', 'in'], required: true },
+          values: { type: 'array', items: { type: 'number' }, required: true, description: 'One number, or 1..64 alternatives for in.' },
+        } },
         measurements: { type: 'array', items: { type: 'string' }, description: 'Field identifiers, 1..64; schema/count/stats/cat/head' + (extreme ? '/extreme (associated fields)' : '') + '. Omit for native defaults.' },
         start_ms: { type: 'integer', description: 'Inclusive epoch-ms lower bound; stats/cat/head' + (temporal || extreme ? ' and enabled analysis commands; see help.' : ' only.') },
         end_ms: { type: 'integer', description: 'Inclusive epoch-ms upper bound; stats/cat/head' + (temporal || extreme ? ' and enabled analysis commands; see help.' : ' only.') },

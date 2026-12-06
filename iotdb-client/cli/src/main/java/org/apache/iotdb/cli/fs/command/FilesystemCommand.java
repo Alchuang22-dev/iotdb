@@ -546,6 +546,9 @@ public class FilesystemCommand {
             endValue,
             tagFilters,
             tagMatch)
-        .withStatistics(optionValue("--aggregates", ""), optionValue("--windows", ""));
+        .withFilters(
+            optionValue("--aggregates", ""),
+            optionValue("--windows", ""),
+            optionValue("--numeric", null));
   }
 }

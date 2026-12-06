@@ -19,6 +19,7 @@
 
 package org.apache.iotdb.cli.fs.provider;
 
+import org.apache.iotdb.cli.fs.command.NumericFilter;
 import org.apache.iotdb.cli.fs.command.ReadOptions;
 import org.apache.iotdb.cli.fs.command.ReductionOptions;
 import org.apache.iotdb.cli.fs.command.TemporalOptions;
@@ -314,11 +315,42 @@ public class TreeFilesystemSchemaProvider implements FilesystemSchemaProvider {
             + (measurement ? identifier(path.getFileName()) : "*")
             + " FROM "
             + (measurement ? toTreePath(parent(path)) : scope)
-            + options.timePredicate()
+            + rowPredicate(schema, path, options)
             + " ORDER BY time "
             + (descending ? "DESC" : "ASC");
     RowNormalizer normalizer = new RowNormalizer(!multipleDevices(schema));
     executor.scan(sql, row -> visitor.visit(normalizer.apply(row)));
+  }
+
+  private static String rowPredicate(List<SqlRow> schema, FsPath path, ReadOptions options) {
+    String time = options.timePredicate();
+    NumericFilter filter = options.getNumericFilter();
+    if (filter == null) return time;
+    boolean found = false;
+    for (SqlRow row : schema) {
+      Path series = new Path(row.get("Timeseries"), true);
+      if (!series.getDeviceString().equals(toTreePath(path)))
+        throw new IllegalArgumentException(
+            String.format(
+                FsReadMessages
+                    .EXCEPTION_NUMERIC_FILTERING_REQUIRES_A_TREE_DEVICE_AND_A_NUMERIC_MEASUREMENT_ARG_06D8EDB4,
+                path));
+      if (series.getMeasurement().equals(filter.getField())) {
+        String type = row.get("DataType");
+        found =
+            "INT32".equals(type)
+                || "INT64".equals(type)
+                || "FLOAT".equals(type)
+                || "DOUBLE".equals(type);
+      }
+    }
+    if (!found)
+      throw new IllegalArgumentException(
+          String.format(
+              FsReadMessages
+                  .EXCEPTION_NUMERIC_FILTERING_REQUIRES_A_TREE_DEVICE_AND_A_NUMERIC_MEASUREMENT_ARG_06D8EDB4,
+              filter.getField()));
+    return (time.isEmpty() ? " WHERE " : time + " AND ") + filter.getCondition();
   }
 
   private static boolean multipleDevices(List<SqlRow> schema) {

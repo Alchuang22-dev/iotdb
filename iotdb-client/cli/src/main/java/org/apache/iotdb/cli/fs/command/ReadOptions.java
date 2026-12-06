@@ -28,6 +28,7 @@ import java.util.List;
 
 /** Immutable TsFile-Cli compatible options for row reads. */
 public final class ReadOptions {
+  private final NumericFilter numericFilter;
   private final String format;
   private final String device;
   private final String table;
@@ -64,7 +65,8 @@ public final class ReadOptions {
         tagFilters,
         tagMatch,
         Collections.emptyList(),
-        Collections.emptyList());
+        Collections.emptyList(),
+        null);
   }
 
   private ReadOptions(
@@ -79,7 +81,9 @@ public final class ReadOptions {
       List<String> tagFilters,
       String tagMatch,
       List<String> aggregates,
-      List<Window> windows) {
+      List<Window> windows,
+      NumericFilter numericFilter) {
+    this.numericFilter = numericFilter;
     this.aggregates = Collections.unmodifiableList(new ArrayList<>(aggregates));
     this.windows = Collections.unmodifiableList(new ArrayList<>(windows));
     this.format = format;
@@ -95,6 +99,10 @@ public final class ReadOptions {
   }
 
   public ReadOptions withStatistics(String aggregates, String windows) {
+    return withFilters(aggregates, windows, null);
+  }
+
+  ReadOptions withFilters(String aggregates, String windows, String numeric) {
     List<Window> ranges = parseWindows(windows);
     if (!ranges.isEmpty() && (start != null || end != null)) throw invalidWindows();
     return new ReadOptions(
@@ -109,7 +117,12 @@ public final class ReadOptions {
         tagFilters,
         tagMatch,
         aggregates.isEmpty() ? Collections.emptyList() : Arrays.asList(aggregates.split(",")),
-        ranges);
+        ranges,
+        numeric == null ? null : NumericFilter.parse(numeric));
+  }
+
+  public NumericFilter getNumericFilter() {
+    return numericFilter;
   }
 
   public List<String> getAggregates() {

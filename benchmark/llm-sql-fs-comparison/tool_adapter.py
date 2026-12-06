@@ -164,6 +164,11 @@ An oversized tail page is rejected with guidance to use a smaller limit because 
         else """cat/head/tail return raw CSV text. For cat/head pagination, supply a limit and increase offset by the number of returned data rows while keeping all filters unchanged.
 This ablation mode does not bound model-facing CSV or provide next_offset; large results may be replaced by a DSH spill notice."""
     )
+    if compact_pages:
+        output_contract += (
+            "\nRegular cat pages may encode rows as fixed columns and ordered values; "
+            "sample i (zero-based) is at start_ms + i * step_ms. Paging is unchanged."
+        )
     stats_filter_scope = "cat/head/stats" if filtered_stats else "cat/head"
     stats_parameters = (
         "- aggregates (optional array): one or more of count, min, max, sum, avg, median, min_at, max_at; min_at/max_at return the earliest sample time at that extreme (UTC epoch ms); stats only\n"

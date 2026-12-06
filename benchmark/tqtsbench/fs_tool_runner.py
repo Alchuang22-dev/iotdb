@@ -18,6 +18,7 @@
 """Controlled Tree FS adapter; invokes native FS commands, never model SQL."""
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -72,7 +73,7 @@ def help_text(scope, features=()):
             "meta": "Underlying metadata: path.",
             "stats": "Statistics: path, optional measurements, start_ms, end_ms, aggregates, windows. Bounds inclusive epoch milliseconds. aggregates subset of count,min,max,sum,avg,median,first,last,min_time,max_time,null_count; omit for complete native statistics including first,last,min_time,max_time. min_time/max_time denote earliest/latest non-null observation, NOT argmin/argmax timestamps. windows is an array of 1..256 objects {start_ms,end_ms}, inclusive, mutually exclusive with top-level time bounds. Overlap and duplicates are allowed; output includes zero-based window_index, window_start, window_end. Each device is scanned once for all windows. Scalar statistics stream; exact median may use private temporary disk, never exposed to the model.",
             "count": "Native count: path, optional measurements. No time filter on count; use stats for filtered count.",
-            "cat/head": "Read page: path, measurements, start_ms, end_ms, limit=1..2000 (default 200), offset>=0 (default 0). Time bounds inclusive. Structured NDJSON rows and next_offset; follow identical scope/filter with next_offset. Null is JSON null. Missing columns are not numerical zero.",
+            "cat/head": "Read page: path, measurements, start_ms, end_ms, limit=1..2000 (default 200), offset>=0 (default 0). Time bounds inclusive. Structured NDJSON rows and next_offset; follow identical scope/filter with next_offset. Device cat accepts where={field,op,values}: one numeric value for eq/ne/lt/le/gt/ge, or 1..64 alternatives for in. Filter before projection and pagination; null never matches.",
             "tail": "Last rows in chronological order: path, limit=1..2000 (default 10). No filters or offset.",
             "stat/file": "Describe object: path.",
             "grep": "Search native virtual contents: path, pattern (required regex). Returns matching lines. No numeric expression evaluation.",
@@ -103,15 +104,18 @@ def help_text(scope, features=()):
     return result
 
 
-def build_command(args, package, features=()):
-    if not isinstance(args, dict):
-        raise ValueError("Tool arguments must be an object")
-    cmd = args.get("command")
-    if cmd not in enabled_commands(features):
-        raise ValueError("Unknown command; use help")
+class RequestError(ValueError):
+    def __init__(self, message, **fields):
+        super().__init__(message)
+        self.fields = fields
+
+
+def allowed_parameters(cmd, features):
     allowed = {"command"}
     if cmd not in {"help", "windows"}:
         allowed.add("paths" if cmd in {"paste", "join"} else "path")
+    if cmd == "cat":
+        allowed.add("where")
     if cmd in READ | {"stats", "schema", "count", "extreme"}:
         allowed.add("measurements")
     if cmd in PAGED | {"stats"}:
@@ -144,18 +148,103 @@ def build_command(args, package, features=()):
         allowed.add("fields")
     if cmd == "join":
         allowed |= {"left_field", "right_field"}
+    return allowed
+
+
+def retry_receipt(args, package, features, allowed, message):
+    scope = "/root/" + package
+    candidate = dict(args)
+    info = {}
+    issues = []
+    extra = sorted(set(args) - allowed)
+    if extra:
+        issues.append(f"{args['command']} does not accept {', '.join(extra)}.")
+        info["accepted_parameters"] = sorted(allowed - {"command"})
+        # Never turn an unsupported filter or projection into an unrestricted read.
+        if extra == ["limit"] and args["command"] in {"ls", "grep"}:
+            candidate.pop("limit")
+            issues.append("Retrying without limit returns the unpaged listing or matches.")
+    if "paths" in allowed:
+        paths = args.get("paths")
+    else:
+        paths = [args["path"]] if "path" in args and "path" in allowed else []
+    if isinstance(paths, list):
+        repaired = []
+        for path in paths:
+            try:
+                repaired.append(path_arg(path, package))
+                continue
+            except ValueError:
+                info["scope"] = scope
+            # Only rewrite simple identifiers already rooted in the assigned database.
+            if isinstance(path, str) and re.fullmatch(
+                r"/?root(?:[./][A-Za-z0-9_-]+)+/?", path
+            ):
+                corrected = "/" + path.strip("/").replace(".", "/")
+                try:
+                    repaired.append(path_arg(corrected, package))
+                    issues.append(f"Use the FS path {corrected}.")
+                    continue
+                except ValueError:
+                    pass
+            issues.append(f"Use an absolute slash-separated path under {scope}.")
+            info["discover"] = {"command": "ls", "path": scope}
+            break
+        else:
+            if repaired and repaired != paths:
+                if "paths" in allowed:
+                    candidate["paths"] = repaired
+                else:
+                    candidate["path"] = repaired[0]
+    if not issues:
+        return RequestError(message)
+    if candidate != args and not (set(candidate) - allowed) and "discover" not in info:
+        try:
+            # Compile through the ordinary validator, without running the request.
+            build_command(candidate, package, features)
+        except ValueError as exc:
+            issues.append(str(exc))
+        else:
+            info["retry"] = candidate
+    return RequestError(" ".join(dict.fromkeys(issues)), **info)
+
+
+def build_command(args, package, features=()):
+    if not isinstance(args, dict):
+        raise ValueError("Tool arguments must be an object")
+    cmd = args.get("command")
+    if cmd not in enabled_commands(features):
+        raise ValueError("Unknown command; use help")
+    allowed = allowed_parameters(cmd, features)
     if set(args) - allowed:
-        raise ValueError("Unsupported parameters for " + cmd + ": " + ",".join(sorted(set(args)-allowed)))
+        raise retry_receipt(args, package, features, allowed, "Unsupported parameters")
     if cmd == "help":
         return None
-    if cmd in {"paste", "join"}:
-        paths = args.get("paths")
-        if not isinstance(paths, list) or not 2 <= len(paths) <= (2 if cmd == "join" else 8):
-            raise ValueError("paths requires 2 entries for join or 2..8 for paste")
-        paths = [path_arg(p, package) for p in paths]
-    else:
-        paths = [path_arg(args.get("path", "/root/"+package), package)]
+    try:
+        if cmd in {"paste", "join"}:
+            paths = args.get("paths")
+            if not isinstance(paths, list) or not 2 <= len(paths) <= (2 if cmd == "join" else 8):
+                raise ValueError("paths requires 2 entries for join or 2..8 for paste")
+            paths = [path_arg(p, package) for p in paths]
+        else:
+            paths = [path_arg(args.get("path", "/root/"+package), package)]
+    except ValueError as exc:
+        raise retry_receipt(args, package, features, allowed, str(exc)) from exc
     parts = [cmd]
+    if "where" in args:
+        condition = args["where"]
+        if "path" not in args or not isinstance(condition, dict) or set(condition) != {"field", "op", "values"}:
+            raise ValueError("cat where requires a device path and field, op, values")
+        field, op, values = condition["field"], condition["op"], condition["values"]
+        if not isinstance(field, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", field):
+            raise ValueError("where.field must be a measurement identifier")
+        if op not in ("eq", "ne", "lt", "le", "gt", "ge", "in"):
+            raise ValueError("Unsupported numeric comparison")
+        if not isinstance(values, list) or not 1 <= len(values) <= (64 if op == "in" else 1):
+            raise ValueError("Supply one number per comparison, or 1..64 for in")
+        if any(type(v) not in (int, float) or len(str(v)) > 64 or not math.isfinite(v) for v in values):
+            raise ValueError("where.values must contain finite numbers")
+        parts += ["--numeric", field + ":" + op + ":" + ",".join(map(str, values))]
     if cmd in TEMPORAL | {"reduce"}:
         if "path" not in args:
             raise ValueError("Analysis commands require an explicit path")
@@ -406,6 +495,8 @@ def execute(config, request):
                     payload["continuation"]="Narrow the path or parameters. Raw output is retained offline and cannot be opened by the agent."
         else:
             raise ValueError("Only context and fs requests are permitted")
+    except RequestError as exc:
+        payload = {"is_error": True, "error": str(exc), **exc.fields}
     except Exception as exc:
         payload={"is_error":True,"error":str(exc)}
     content = json.dumps(payload, ensure_ascii=False)

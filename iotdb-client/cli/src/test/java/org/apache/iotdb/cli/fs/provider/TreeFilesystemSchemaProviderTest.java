@@ -19,6 +19,7 @@
 
 package org.apache.iotdb.cli.fs.provider;
 
+import org.apache.iotdb.cli.fs.FsRowReader;
 import org.apache.iotdb.cli.fs.command.FilesystemCommandParser;
 import org.apache.iotdb.cli.fs.command.TemporalOptions;
 import org.apache.iotdb.cli.fs.node.FsNode;
@@ -62,6 +63,33 @@ public class TreeFilesystemSchemaProviderTest {
         .when(executor)
         .scan(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any());
     provider = new TreeFilesystemSchemaProvider(executor);
+  }
+
+  @Test
+  public void deviceCatFiltersBeforeProjectionAndPagination() throws SQLException {
+    when(executor.query("SHOW TIMESERIES root.sg.d"))
+        .thenReturn(
+            SqlRow.list(
+                SqlRow.of("Timeseries", "root.sg.d.x", "DataType", "DOUBLE"),
+                SqlRow.of("Timeseries", "root.sg.d.y", "DataType", "INT32")));
+    String sql =
+        "SELECT * FROM root.sg.d WHERE time >= 7 AND (`x` = -1.5 OR `x` = 3) ORDER BY time ASC";
+    when(executor.query(sql))
+        .thenReturn(
+            SqlRow.list(
+                SqlRow.of("Time", "7", "root.sg.d.y", "4"),
+                SqlRow.of("Time", "9", "root.sg.d.y", "6")));
+    FsRowReader reader = new FsRowReader(provider);
+    List<String> found = new ArrayList<>();
+    reader.scan(
+        FsPath.absolute("/root/sg/d"),
+        FilesystemCommandParser.parse(
+                "cat -m y --start 7 --numeric x:in:-1.5,3 --offset 1 -n 1 /root/sg/d")
+            .getReadOptions(),
+        false,
+        row -> found.add(row.get("y")));
+    assertEquals(java.util.Collections.singletonList("6"), found);
+    verify(executor).query(sql);
   }
 
   @Test

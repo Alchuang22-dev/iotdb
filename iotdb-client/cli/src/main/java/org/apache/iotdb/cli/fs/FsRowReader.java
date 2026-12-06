@@ -48,6 +48,11 @@ public final class FsRowReader {
 
   public FsPath scope(FsPath path, ReadOptions options) {
     String model = provider.model();
+    if (options.getNumericFilter() != null && !"tree".equals(model))
+      throw invalid(
+          FsReadMessages
+              .EXCEPTION_NUMERIC_FILTERING_REQUIRES_A_TREE_DEVICE_AND_A_NUMERIC_MEASUREMENT_ARG_06D8EDB4,
+          path);
     if (!options.getDevice().isEmpty()) {
       if ("table".equals(model)) throw invalid(CliMessages.FS_SCOPE_MODEL, "-d", model);
       FsPath device;
@@ -165,6 +170,7 @@ public final class FsRowReader {
     if (!options.getDevice().isEmpty()
         || !options.getTable().isEmpty()
         || !options.getColumns().isEmpty()
+        || options.getNumericFilter() != null
         || options.getStart() != null
         || options.getEnd() != null
         || !options.getTagFilters().isEmpty()

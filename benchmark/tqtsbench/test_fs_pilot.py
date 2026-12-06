@@ -16,9 +16,10 @@
 # under the License.
 
 import json
+import tempfile
 import unittest
 
-from fs_tool_runner import PAGED, build_command, command_failed, filesystem_page, help_text, resource_metrics
+from fs_tool_runner import PAGED, build_command, command_failed, execute, filesystem_page, help_text, resource_metrics
 
 
 class FsBoundaryTest(unittest.TestCase):
@@ -34,6 +35,50 @@ class FsBoundaryTest(unittest.TestCase):
         ]:
             with self.subTest(request=request), self.assertRaises(ValueError):
                 build_command(request, "iotdb_ndbc")
+
+    def test_retry_repairs_both_errors_before_suggesting_a_command(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args = {"command": "ls", "path": "/root.example/device", "limit": 3}
+            result = execute({"output": folder, "package": "example"},
+                             {"kind": "fs", "callId": "bad", "arguments": args})
+        receipt = json.loads(result["content"])
+        self.assertTrue(result["isError"])
+        self.assertEqual(receipt["accepted_parameters"], ["path"])
+        self.assertEqual(receipt["scope"], "/root/example")
+        self.assertIn("unpaged", receipt["error"])
+        self.assertEqual(receipt["retry"], {"command": "ls", "path": "/root/example/device"})
+        self.assertEqual(build_command(receipt["retry"], "example"), "ls /root/example/device")
+
+    def test_retry_preserves_filters_and_does_not_guess_or_remove_constraints(self):
+        good = "/root/example/device"
+        cases = [
+            ({"command": "cat", "path": good + "/", "measurements": ["v"], "start_ms": 0},
+             {"command": "cat", "path": good, "measurements": ["v"], "start_ms": 0}, False),
+            ({"command": "paste", "paths": ["root.example.device", good + "/v"]},
+             {"command": "paste", "paths": [good, good + "/v"]}, False),
+            ({"command": "cat", "path": "device"}, None, True),
+            ({"command": "cat", "path": "/root/other/device"}, None, True),
+            ({"command": "cat", "path": "/root/example/../other"}, None, True),
+            ({"command": "cat", "path": "root.example.device", "end_ms": "bad"}, None, False),
+            ({"command": "cat", "path": "root.example.device",
+              "where": {"field": "v", "op": "gt", "values": [1]}},
+             {"command": "cat", "path": good,
+              "where": {"field": "v", "op": "gt", "values": [1]}}, False),
+            ({"command": "tail", "path": good, "measurements": ["v"]}, None, False),
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            for i, (args, retry, discover) in enumerate(cases):
+                with self.subTest(args=args):
+                    result = execute({"output": folder, "package": "example"},
+                                     {"kind": "fs", "callId": str(i), "arguments": args})
+                    receipt = json.loads(result["content"])
+                    self.assertTrue(result["isError"])
+                    self.assertEqual(receipt.get("retry"), retry)
+                    self.assertEqual("discover" in receipt, discover)
+                    if discover:
+                        self.assertEqual(receipt["discover"], {"command": "ls", "path": "/root/example"})
+                    if retry:
+                        self.assertTrue(build_command(retry, "example"))
 
     def test_every_fs_page_has_a_prefix_even_when_empty(self):
         for command in PAGED | {"tail"}:

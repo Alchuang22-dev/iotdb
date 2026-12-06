@@ -894,6 +894,8 @@ public class FilesystemCommandParser {
               || "--type".equals(flag)) return true;
           if ("-f".equals(flag) || "--format".equals(flag)) return false;
         case "cat":
+          if ("cat".equals(command) && "--numeric".equals(flag)) return true;
+        // fall through
         case "head":
         case "tail":
           return "-n".equals(flag)

@@ -28,4 +28,6 @@ public final class FsReadMessages {
   public static final String TEXT_OPTIONS =
       "Text inputs do not support data selectors, filters or structured output formats";
   public static final String EXCEPTION_EXPECTED_1_256_INCLUSIVE_EPOCH_WINDOWS_START_END_SEPARATED_BY_COMMAS_START_MUST_NOT_EXCEED_END_AND_WINDOWS_CANNOT_BE_COMBINED_WITH_START_END_DCB04A3E = "Expected 1..256 inclusive epoch windows start:end separated by commas; start must not exceed end and --windows cannot be combined with --start/--end";
+  public static final String EXCEPTION_EXPECTED_A_NUMERIC_FILTER_FIELD_OP_VALUES_WITH_ONE_FINITE_NUMBER_FOR_EQ_NE_LT_LE_GT_OR_GE_OR_1_64_NUMBERS_FOR_IN_BA5E2928 = "Expected a numeric filter field:op:values with one finite number for eq, ne, lt, le, gt or ge, or 1..64 numbers for in.";
+  public static final String EXCEPTION_NUMERIC_FILTERING_REQUIRES_A_TREE_DEVICE_AND_A_NUMERIC_MEASUREMENT_ARG_06D8EDB4 = "Numeric filtering requires a Tree device and a numeric measurement: %s";
 }

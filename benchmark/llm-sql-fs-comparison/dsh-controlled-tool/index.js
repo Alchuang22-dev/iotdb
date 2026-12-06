@@ -17,6 +17,7 @@
  * under the License.
  */
 
+import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 
 export const name = "iotdb-controlled-tool";
@@ -40,6 +41,185 @@ const FS_COMMANDS = [
 const FS_TAG_OPERATORS = ["eq", "neq", "regexp", "is-null", "not-null"];
 const FS_AGGREGATES = ["count", "min", "max", "sum", "avg", "median", "min_at", "max_at"];
 const MAX_MODEL_OUTPUT_BYTES = 40000;
+
+// Page positions bind the displayed row to its original field, entity and inclusive interval.
+class CandidatePages {
+  pages = new Map();
+
+  attach(args, page) {
+    const rolling = args.command === "rolling";
+    if (!page?.rows.length || !(rolling || (args.command === "stats" && args.windows))) return;
+    const tags = page.columns.filter((key) => key.startsWith("tag."));
+    // A typed read currently binds at most one TAG predicate.
+    if (tags.length > 1) return;
+    const windows = [];
+    for (const row of page.rows) {
+      const get = (key) => row[page.columns.indexOf(key)];
+      const lo = Number(get(rolling ? "first_time" : "window_start"));
+      const hi = Number(get(rolling ? "last_time" : "window_end"));
+      const field = rolling ? args.measurement : get("field");
+      if (!field || !Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) ||
+          lo > hi || !Number.isSafeInteger(hi - lo + 1)) return;
+      let entity = {};
+      if (tags.length) {
+        const value = get(tags[0]);
+        entity = { tagName: tags[0].slice(4), ...(value == null || value === "\\N"
+          ? { tagOperator: "is-null" } : { tagOperator: "eq", tagValue: String(value) }) };
+      }
+      windows.push({lo, hi, measurement: field, entity});
+    }
+    const ref = "p_" + randomBytes(6).toString("hex");
+    const numbered = {
+      ...page,
+      candidate_ref: ref,
+      columns: ["position", ...page.columns],
+      rows: page.rows.map((row, index) => [index + 1, ...row]),
+    };
+    if (page.field_meanings) {
+      numbered.field_meanings = ["one-based row for positions on this page", ...page.field_meanings];
+    }
+    while (Buffer.byteLength(JSON.stringify({type:"page", ...numbered})) > MAX_MODEL_OUTPUT_BYTES) {
+      if (numbered.rows.length <= 1) return;
+      numbered.rows.pop();
+      windows.pop();
+      numbered.returned_rows = numbered.rows.length;
+      numbered.has_more = true;
+      numbered.next_offset = page.offset + numbered.rows.length;
+    }
+    Object.assign(page, numbered);
+    this.pages.set(ref, windows);
+  }
+
+  async read(args, runChild) {
+    const stats = args.command === "stats";
+    const keys = ["command", "from", "positions", "offset", "limit", ...(stats ? ["aggregates", "parts"] : [])];
+    if (!(stats || args.command === "cat") || Object.keys(args).some(k => !keys.includes(k)))
+      throw Error("from binds the field, time and TAG. Use cat or stats with positions, offset and limit; stats also accepts aggregates and parts.");
+    const source = this.pages.get(args.from);
+    if (!source) throw Error("Unknown candidate_ref in this session.");
+    const positions = args.positions ?? source.map((_, i) => i + 1);
+    if (!Array.isArray(positions) || !positions.length || positions.length !== new Set(positions).size ||
+        positions.some(i => !Number.isInteger(i) || i < 1 || i > source.length))
+      throw Error("positions must be distinct one-based row numbers on the referenced page.");
+    const {offset = 0, limit = 200, parts = 1} = args;
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 500 ||
+        !Number.isInteger(parts) || parts < 1 || parts > 256)
+      throw Error("Require offset >= 0, limit 1..500 and parts 1..256.");
+    const entries = positions.map(pos => ({...source[pos - 1], pos}));
+    if (entries.some(e => e.hi - e.lo + 1 < parts)) throw Error("Selected interval is shorter than parts in milliseconds.");
+    const page = {columns: [], rows: [], offset, limit, null_value: null, returned_rows: 0,
+      has_more: false, next_offset: null};
+    let skip = offset;
+    let bytes = 0;
+    let duration = 0, stdoutBytes = 0, stderrBytes = 0, calls = 0;
+    async function fetch(params) {
+      const value = await runChild(params, ++calls);
+      duration += value.cliProcessMs; stdoutBytes += value.stdoutBytes; stderrBytes += value.stderrBytes;
+      if (value.resultKind !== "page" || value.timedOut) throw Error("Incomplete candidate read.");
+      page.null_value = value.page.null_value;
+      return value.page;
+    }
+    function append(row) {
+      if (skip) { skip--; return true; }
+      const n = Buffer.byteLength(JSON.stringify(row)) + 1;
+      if (page.rows.length === limit || bytes + n + Buffer.byteLength(JSON.stringify(page.columns)) + 512 > MAX_MODEL_OUTPUT_BYTES) {
+        if (!page.rows.length) throw Error("Candidate row exceeds output budget.");
+        page.has_more = true;
+        return false;
+      }
+      bytes += n;
+      page.rows.push(row);
+      return true;
+    }
+    if (stats) {
+      // Batch like-scoped windows. window_index identifies sparse results and duplicate intervals.
+      let index = 0, part = 0;
+      while (index < entries.length && !page.has_more) {
+        const first = entries[index];
+        const batch = [], windows = [];
+        while (index < entries.length && batch.length < 256) {
+          const e = entries[index];
+          if (first.measurement !== e.measurement || JSON.stringify(first.entity) !== JSON.stringify(e.entity)) break;
+          const span = BigInt(e.hi - e.lo + 1);
+          const bound = n => Number(BigInt(e.lo) + span * BigInt(n) / BigInt(parts));
+          windows.push([bound(part), bound(part + 1) - 1]);
+          batch.push([e.pos, ++part]);
+          if (part === parts) { part = 0; index++; }
+        }
+        let cursor = 0;
+        do {
+          const p = await fetch({command:"stats", measurement:first.measurement, ...first.entity,
+            windows, ...(args.aggregates ? {aggregates:args.aggregates} : {}), limit:256, offset:cursor});
+          const ix = p.columns.indexOf("window_index");
+          page.columns = ["candidate_position", "part", ...p.columns.filter((_, i) => i !== ix)];
+          for (const row of p.rows) {
+            if (!batch[row[ix]]) throw Error("Invalid backend window index.");
+            if (!append([...batch[row[ix]], ...row.filter((_, i) => i !== ix)])) break;
+          }
+          cursor = p.next_offset;
+        } while (cursor !== null && !page.has_more);
+      }
+    } else {
+      for (const e of entries) {
+        let cursor = 0;
+        do {
+          const p = await fetch({command:"cat", measurement:e.measurement, ...e.entity, startMs:e.lo,
+            endMs:e.hi, offset:cursor, limit:Math.min(500, skip + limit - page.rows.length + 1)});
+          // Normalise the shape so selections of different fields can share a page.
+          const t = p.columns.indexOf("time"), v = p.columns.indexOf(e.measurement);
+          if (t < 0 || v < 0) throw Error("Expected time and selected field in cat result.");
+          page.columns = ["candidate_position","time","field","value"];
+          for (const row of p.rows) if (!append([e.pos,row[t],e.measurement,row[v]])) break;
+          cursor = p.next_offset;
+        } while (cursor !== null && !page.has_more);
+        if (page.has_more) break;
+      }
+    }
+    page.returned_rows = page.rows.length;
+    page.next_offset = page.has_more ? offset + page.rows.length : null;
+    return {ok:true, resultKind:"page", stdout:"", stderr:"", page, exitCode:0,
+      errorKind:null, timedOut:false, truncated:false, stdoutBytes, stderrBytes, cliProcessMs:duration};
+  }
+}
+
+// Transpose only the rendered page. The runner, candidate references, and paging
+// cursors continue to operate on the original rows.
+function regularCatPage(args, page) {
+  const { rows, columns, ...header } = page;
+  const clock = columns.indexOf("time");
+  if (clock < 0 || rows.length < 3) return null;
+  const start = rows[0][clock];
+  const end = rows[rows.length - 1][clock];
+  const step = rows[1][clock] - start;
+  if (!Number.isSafeInteger(step) || step <= 0 || !Number.isSafeInteger(end - start) ||
+      !rows.every((row, i) => Number.isSafeInteger(row[clock]) && row[clock] === start + i * step)) {
+    return null;
+  }
+  const firstUTC = new Date(start);
+  const lastUTC = new Date(end);
+  if (!Number.isFinite(firstUTC.getTime()) || !Number.isFinite(lastUTC.getTime())) return null;
+
+  // Column roles are not always known (cat without measurement). Preserve names
+  // and cell types instead of inferring a TAG or coercing numeric-looking strings.
+  const fixed = Object.create(null);
+  let series = -1;
+  for (let i = 0; i < columns.length; i++) {
+    if (i === clock) continue;
+    if (rows.every(row => row[i] === rows[0][i])) {
+      fixed[columns[i]] = rows[0][i];
+    } else {
+      if (series !== -1 || columns[i] === args.tagName ||
+          (args.measurement !== undefined && columns[i] !== args.measurement)) return null;
+      series = i;
+    }
+  }
+  return {
+    type: "page", ...header, columns, layout: "regular_samples",
+    start_ms: start, step_ms: step, first_utc: firstUTC.toISOString(), last_utc: lastUTC.toISOString(),
+    fixed,
+    ...(series === -1 ? {} : { value_column: columns[series], values: rows.map(row => row[series]) }),
+  };
+}
 
 function boundedText(value) {
   if (Buffer.byteLength(value, "utf8") <= MAX_MODEL_OUTPUT_BYTES) return value;
@@ -332,6 +512,13 @@ export async function apply(ctx, rawConfig = {}) {
         "One or more controlled statistics to compute after applying filters; stats only. With windows, first and last are also available. Use min and max together for a range. min_at/max_at return the earliest sample time at that extreme (UTC epoch ms).",
     };
   }
+  const candidatePages = !sql && config.filteredStats && config.structuredPages ? new CandidatePages() : null;
+  const referenceHelp = "Nonempty rolling and stats.windows pages with a representable entity expose candidate_ref. Pass it as from to cat (samples) or stats (aggregates). positions are one-based rows on that page in requested order; omit to select all. stats.parts optionally divides each interval into equal-duration bins.";
+  if (candidatePages) {
+    parameters.from = { type: "string", description: "cat/stats: candidate_ref from a rolling or stats.windows page in this session. Reuses each row's field, TAG and time bounds." };
+    parameters.positions = { type: "array", items: {type:"integer"}, description:"With from: distinct one-based row numbers in desired order; default all rows on the referenced page." };
+    parameters.parts = {type:"integer", description:"stats with from: equal-duration subdivisions per selected interval, 1..256 (default 1); empty bins omit rows."};
+  }
   let callCount = 0;
   const { defineTool } = await import(config.toolsModule);
   ctx.tools.register(
@@ -390,6 +577,7 @@ export async function apply(ctx, rawConfig = {}) {
                       required: true,
                     },
                     ...(config.samplingCadence ? { cadence_diagnostic: { type: "string" } } : {}),
+                    ...(candidatePages ? {candidate_ref:{type:"string"}} : {}),
                     ranking: { type: "string" },
                     ...(config.progressiveExpansion ? { status: { type: "string", enum: ["no_matching_core"] } } : {}),
                     null_value: { oneOf: [{ type: "string" }, { type: "null" }], required: true },
@@ -411,15 +599,18 @@ export async function apply(ctx, rawConfig = {}) {
             cliProcessMs: { type: "number", required: true },
           },
         },
-        render: (_args, value) => {
+        render: (args, value) => {
           if (value.resultKind === "page") {
             const { rows, ...header } = value.page;
-            return [
-              {
-                type: "text",
-                text: JSON.stringify({ type: "page", ...header, rows }),
-              },
-            ];
+            let text = JSON.stringify({ type: "page", ...header, rows });
+            if (config.compactPages && args.command === "cat" && args.from === undefined) {
+              const regular = regularCatPage(args, value.page);
+              if (regular) {
+                const compact = JSON.stringify(regular);
+                if (Buffer.byteLength(compact) < Buffer.byteLength(text)) text = compact;
+              }
+            }
+            return [{ type: "text", text }];
           }
           let text = value.stdout;
           if (value.stderr.length > 0) {
@@ -477,11 +668,24 @@ export async function apply(ctx, rawConfig = {}) {
                 parameters: args,
               }),
         };
+        if (candidatePages && args.from !== undefined) {
+          const deadline = Date.now() + config.timeoutSeconds * 1000;
+          return candidatePages.read(args, (parameters, n) => {
+            const remaining = (deadline - Date.now()) / 1000;
+            if (remaining <= 0 || exec.signal.aborted) throw Error("Candidate read timed out.");
+            return run({...request, parameters, callId:request.callId + "-" + n, timeoutSeconds:remaining}, config, exec.signal);
+          });
+        }
+        if (args.positions !== undefined || args.parts !== undefined) throw Error("positions and parts require from.");
         const response = await run(
           request,
           config,
           exec.signal,
         );
+        if (candidatePages) {
+          candidatePages.attach(args, response.page);
+          if (args.command === "help") response.stdout += "\n" + referenceHelp + "\n";
+        }
         const { artifactDirectory: _artifactDirectory, ...modelValue } = response;
         return modelValue;
       },
