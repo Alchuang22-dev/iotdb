@@ -1,0 +1,15 @@
+{
+  "base": "9269a1d9e016e228a796db55b9887fd2406d3879f3ed7fd721d1cfb7a965eff1",
+  "profile": "table",
+  "production": "inspect.cadence",
+  "selector": "cadence",
+  "action": "fold_command",
+  "host": "stats",
+  "discriminator": "timeline",
+  "trace": [
+    "241#call-76caff11fde8ba9e"
+  ],
+  "existing": "The cadence operator already summarizes observed spacing per entity.",
+  "gap": "Expose time-axis statistics on demand under stats.",
+  "preserve": "Retain legacy spelling, measurement/time/TAG scope, paging, nulls, finite counts and the sliding cadenceMs input."
+}

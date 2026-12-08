@@ -485,11 +485,11 @@ public final class FsTemporal {
         this.key = key;
         expansion =
             options.getMode() == TemporalOptions.Mode.EXPAND
-                ? new MonotoneExpansion(options.getCore())
+                ? new MonotoneExpansion(options.getCore(), options.includesFlatEndpoint())
                 : null;
         boundary =
             options.getMode() == TemporalOptions.Mode.BOUNDARY
-                ? new ShapeBoundary(options.getCore())
+                ? new ShapeBoundary(options.getCore(), options.includesFlatEndpoint())
                 : null;
         rolling = options.getRolling() == null ? null : new RollingWindow(options.getRolling());
         for (int i = 0; i < windows(); i++) {

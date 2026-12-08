@@ -1,0 +1,13 @@
+{
+  "base": "521100f1c01c4cbfaa63720c65e69a0efee16631716a99c0e7443ff10dadc60b",
+  "profile": "table",
+  "production": "locate.match",
+  "selector": "segments/function/match",
+  "action": "inherit_page_limit",
+  "trace": [
+    "595#call-856ac28932135a55"
+  ],
+  "existing": "segments already accepts limit and offset and returns next_offset.",
+  "gap": "match alone overrides the segment page size to five; make the family default visible.",
+  "preserve": "Preserve reference and search scopes, distance, tie order, explicit page sizes 1..500 and access to later ranks."
+}

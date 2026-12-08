@@ -87,6 +87,8 @@
         arm: !!js process.env.EXP_DSH_TOOL_MODE
         database: !!js process.env.EXP_TASK_DATABASE
         filesystemPath: !!js process.env.EXP_TASK_FS_PATH
+        unifiedWindows: !!js process.env.EXP_FS_UNIFIED_WINDOWS ?? "true"
+        indexedResults: !!js process.env.EXP_FS_INDEXED_RESULTS ?? "false"
         structuredPages: !!js process.env.EXP_FS_STRUCTURED_PAGES
         compactPages: !!js process.env.EXP_FS_COMPACT_PAGES
         samplingCadence: !!js process.env.EXP_FS_SAMPLING_CADENCE

@@ -21,10 +21,12 @@ from __future__ import annotations
 
 import csv
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 import hashlib
 import io
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
@@ -32,10 +34,18 @@ import time
 
 from tool_adapter import (
     DEFAULT_PAGE_LIMIT,
+    DEFAULT_SEGMENT_PAGE_LIMIT,
+    segment_paging_help,
     DEFAULT_TAIL_LIMIT,
     MAX_PAGE_LIMIT,
+    WINDOW_STATS_AGGREGATES,
+    FsCommandError,
+    UnsupportedParameter,
     build_typed_filesystem_command,
     filesystem_help,
+    lower_stats_window,
+    validate_bin_aggregates,
+    validate_window_fields,
     normalize_fs_time_bounds,
     run_process,
     validate_command,
@@ -64,6 +74,45 @@ NUMBER_CELL = re.compile(
 )
 
 
+class ResultFormatError(FsCommandError):
+    stage = "result_decode"
+    kind = "result_format_error"
+
+
+class ResultBudgetError(ResultFormatError):
+    kind = "result_limit"
+
+
+def native_failure(result, timeout):
+    """Keep opaque CLI failures distinct from confirmed database diagnostics."""
+    if result["timed_out"]:
+        return "tool_timeout", "cli", f"FS command exceeded {timeout:g}s before a result was available"
+    # Prefer an actual error message to a stack frame, CSV result, or log banner.
+    lines = [line.strip() for line in result.get("diagnostic", "").splitlines() if line.strip()]
+    message = next(iter(lines), "")
+    if not message:
+        return "cli_error", "cli", f"FS CLI exited with status {result['exit_code']}; no diagnostic was emitted"
+    if re.search(r"connection refused|could not connect|cannot connect|SQLNonTransientConnectionException", message, re.I):
+        kind, stage = "connection_error", "backend"
+    elif re.search(r"StatementExecutionException:|SQL(?:SyntaxError)?Exception:|SQLState[=: ]|"
+                   r"^(?:Msg: |Cannot execute filesystem command: )?\d{3,5}: |SemanticException:|SQLParserException:", message, re.I):
+        kind, stage = "sql_error", "backend"
+    elif re.match(r"(?:unknown (?:FIELD|TAG) column:|.*: no such file or directory$)", message, re.I):
+        kind, stage = "resource_not_found", "native_fs"
+    elif message.startswith("Invalid regular expression:"):
+        kind, stage = "invalid_parameter", "native_fs"
+        message = "TAG regexp filter: " + message
+    elif re.match(r"[a-z]+: unsupported option:", message, re.I):
+        kind, stage = "native_command_error", "native_fs"
+    else:
+        kind, stage = "cli_error", "cli"
+    password = os.environ.get("IOTDB_PASSWORD")
+    if password:
+        message = message.replace(password, "[redacted]")
+    message = re.sub(r"(?i)((?:password|passwd|token)\s*[:=]\s*)[^\s,;]+", r"\1[redacted]", message)
+    return kind, stage, message[:600]
+
+
 def _artifact_directory(root, call_id):
     root = Path(root).resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -78,15 +127,15 @@ def _artifact_directory(root, call_id):
 def _read_csv_rows(output_dir):
     raw = (output_dir / "stdout.txt").read_bytes()
     if len(raw) > MAX_PAGE_SOURCE_BYTES:
-        raise ValueError("filesystem page source exceeded 8 MiB")
-    parsed = list(csv.reader(io.StringIO(raw.decode("utf-8"), newline="")))
+        raise ResultBudgetError("filesystem page source exceeded 8 MiB")
+    parsed = list(csv.reader(io.StringIO(raw.decode("utf-8"), newline=""), strict=True))
     if not parsed or not parsed[0] or any(not column for column in parsed[0]):
-        raise ValueError("filesystem page did not contain a CSV header")
+        raise ResultFormatError("filesystem page did not contain a CSV header")
     columns, *rows = parsed
     if len(set(columns)) != len(columns):
-        raise ValueError("filesystem page contains duplicate CSV columns")
+        raise ResultFormatError("filesystem page contains duplicate CSV columns")
     if any(len(row) != len(columns) for row in rows):
-        raise ValueError("filesystem page contains an inconsistent CSV row")
+        raise ResultFormatError("filesystem page contains an inconsistent CSV row")
     return columns, rows
 
 
@@ -191,7 +240,7 @@ def _page_limit(parameters):
     if "limit" in parameters:
         return parameters["limit"]
     if parameters["command"] == "segments":
-        return 5 if parameters.get("function") == "match" else 1
+        return DEFAULT_SEGMENT_PAGE_LIMIT
     return DEFAULT_TAIL_LIMIT if parameters["command"] == "tail" else DEFAULT_PAGE_LIMIT
 
 
@@ -223,14 +272,15 @@ def _first_page_header(params, path, columns):
         header["ranking"] = "first_time " + params.get("order", "time_asc")
     elif command == "segments":
         fn = params["function"]
-        if fn == "lag":
+        if fn in ("lag", "adjacent_change"):
             order = "ascending" if params.get("direction", "rise") == "fall" else "descending"
             header["ranking"] = f"signed_change {order}; ties by earliest start"
         elif fn in {"min_by", "max_by"}:
             order = "ascending" if fn == "min_by" else "descending"
             header["ranking"] = f"one extreme per entity, value {order}; tied observation chosen by database"
         else:
-            header["ranking"] = "duration descending, then core duration descending, then earliest start"
+            order = "ascending" if params.get("order") == "asc" else "descending"
+            header["ranking"] = f"duration {order}, then core duration descending, then earliest start"
     return header
 
 
@@ -291,11 +341,36 @@ def _add_ranked_endpoints(columns, rows, has_preceding_row):
         del rows[0]
 
 
-def _stats_windows_page(parameters, output_dir, path):
+def _stats_windows_page(parameters, output_dir, path, ranking=None, *, unified_receipt=False):
     columns, rows = _read_csv_rows(output_dir)
     index = columns.index("window_index")
     keys = [i for i, k in enumerate(columns) if k.startswith("tag.") or k == "field"]
     rows.sort(key=lambda r: (int(r[index]), tuple(r[i] for i in keys)))
+    if unified_receipt:
+        for field in ("min_at", "max_at"):
+            if field in columns:
+                pos = columns.index(field)
+                columns.append(field + "_utc")
+                for row in rows:
+                    row.append(_sample_utc(row[pos]) if row[pos] != r"\N" else row[pos])
+    if ranking:
+        metric, direction, top = ranking
+        column = columns.index(metric)
+        numeric, missing = [], []
+        for row in rows:
+            if row[column] == r"\N":
+                missing.append(row)
+                continue
+            try:
+                value = Decimal(row[column])
+            except InvalidOperation as exc:
+                raise ResultFormatError("window ranking requires numeric aggregate values") from exc
+            if not value.is_finite():
+                raise ResultFormatError("window ranking requires finite aggregate values")
+            numeric.append((value, row))
+        # Python's stable sort preserves input-window and entity order on ties.
+        numeric.sort(key=lambda pair: pair[0], reverse=direction == "desc")
+        rows = ([row for _, row in numeric] + missing)[:top]
     keep = [i for i, k in enumerate(columns) if k not in {"object", "model", "stats_source"}]
     offset = parameters.get("offset", 0)
     limit = parameters.get("limit", DEFAULT_PAGE_LIMIT)
@@ -315,21 +390,36 @@ def _stats_windows_page(parameters, output_dir, path):
             f"stats {path}, {len(parameters['windows'])} windows; window_index is zero-based "
             "in input order; window_start/end are inclusive UTC epoch ms; empty windows omit rows"
         )
+        if unified_receipt:
+            # Explicit lists may overlap or be disjoint. Do not label their envelope as searched.
+            page["query"] += "; field=" + str(parameters.get("measurement", "all"))
+            if "tagName" in parameters:
+                page["query"] += " TAG=" + json.dumps(
+                    [parameters["tagName"], parameters["tagOperator"], parameters.get("tagValue")],
+                    ensure_ascii=False,
+                )
+        if ranking:
+            page["ranking"] = f"global {metric} {direction}; NULL last; ties by window_index then entity"
     while True:
         count = len(selected)
+        if unified_receipt and offset >= len(rows):
+            page["empty_reason"] = "offset_past_end" if offset else "no_matching_window"
         more = offset + count < len(rows)
         page.update(returned_rows=count, has_more=more, next_offset=offset + count if more else None)
         if _page_bytes(page) <= MAX_PAGE_RENDER_BYTES and (count or not more):
             return page
         if count <= 1:
-            raise ValueError("window stats row exceeds the page budget; request fewer fields")
+            raise ResultBudgetError("window stats row exceeds the page budget; request fewer fields")
         selected.pop()
 
 
 def _structured_page(
-    parameters, output_dir, compact=False, *, fixed_path, progressive_expansion=False
+    parameters, output_dir, compact=False, *, fixed_path, progressive_expansion=False, unified_receipt=False, segment_top=None
 ):
     columns, fetched_rows = _read_csv_rows(output_dir)
+    if segment_top is not None:
+        remaining = max(0, segment_top - parameters.get("offset", 0))
+        fetched_rows = fetched_rows[:remaining]
     page_fields = {}
     if _ranked_rolling(parameters):
         _add_ranked_endpoints(columns, fetched_rows, parameters.get("offset", 0) > 0)
@@ -397,7 +487,7 @@ def _structured_page(
             for row in rows
         ]
     elif command == "segments" and parameters.get("function") != "periodicity":
-        anchors = parameters.get("function") in ("lag", "min_by", "max_by")
+        anchors = parameters.get("function") in ("lag", "adjacent_change", "min_by", "max_by")
         keep = [
             i
             for i, k in enumerate(columns)
@@ -449,6 +539,32 @@ def _structured_page(
 
     if offset == 0 or (parameters.get("function") == "periodicity" and parameters.get("detail")):
         page_fields.update(_first_page_header(parameters, fixed_path, columns))
+        if unified_receipt:
+            if command == "expand":
+                reversal = parameters.get("reversalPolicy", "stop")
+                flat = parameters.get("flatEndpoint", "include")
+                page_fields["boundary_rule"] = f"event sample endpoints; reversalPolicy={reversal}, flatEndpoint={flat}"
+            elif command == "segments" and parameters.get("function") == "variation":
+                form = parameters.get("form", "core")
+                if form == "core":
+                    page_fields["boundary_rule"] = "detected core sample endpoints"
+                else:
+                    background = {"plateau": "either flank direction", "low_plateau": "below both flank medians",
+                                  "high_plateau": "above both flank medians"}[form]
+                    page_fields["boundary_rule"] = f"{form} event endpoints; {background}; strict flanks, exterior ties excluded"
+            elif command == "segments" and parameters.get("function") in ("lag", "adjacent_change", "min_by", "max_by"):
+                page_fields["boundary_rule"] = "observed candidate core sample endpoints"
+            elif command in ("cat", "head", "tail"):
+                page_fields["ranking"] = "sample time ascending, then entity TAG order"
+            elif command == "runs":
+                page_fields["ranking"] += "; ties follow entity scan order (reversed for time_desc)"
+            if segment_top is not None:
+                page_fields["ranking"] += f"; global top={segment_top} before paging"
+            lo, hi = parameters.get("startMs"), parameters.get("endMs")
+            page_fields["time_bounds_utc"] = (
+                f"inclusive [{_sample_utc(lo) if lo is not None else '-inf'},"
+                f"{_sample_utc(hi) if hi is not None else '+inf'}]"
+            )
 
     def make_page(selected):
         has_more = command in {
@@ -480,18 +596,20 @@ def _structured_page(
         and not fetched_rows
     ):
         page_fields["status"] = "no_matching_core"
+    if unified_receipt and not fetched_rows:
+        page_fields["empty_reason"] = "offset_past_end" if offset else "no_matching_rows"
     page = make_page(rows)
     if command == "tail" and _page_bytes(page) > MAX_PAGE_RENDER_BYTES:
-        raise ValueError(
+        raise ResultBudgetError(
             "tail page exceeds the model output budget; use a smaller limit"
         )
     while rows and _page_bytes(page) > MAX_PAGE_RENDER_BYTES:
         rows.pop()
         page = make_page(rows)
     if fetched_rows and not rows:
-        raise ValueError("one filesystem row exceeds the model page-output budget")
+        raise ResultBudgetError("one filesystem row exceeds the model page-output budget")
     if _page_bytes(page) > MAX_PAGE_RENDER_BYTES:
-        raise ValueError("filesystem page metadata exceeds the model output budget")
+        raise ResultBudgetError("filesystem page metadata exceeds the model output budget")
     return page
 
 
@@ -521,11 +639,13 @@ def _empty_rolling_diagnostic(
         [executable, "-disableISO8601", "-e", command],
         directory,
         timeout=remaining,
+        fs_diagnostics=True,
         extra_environment=("IOTDB_USERNAME", "IOTDB_PASSWORD"),
     )
     elapsed = timing["cli_process_ms"]
     if result["error_kind"]:
-        return "Sampling profile unavailable: " + result["error_kind"], elapsed
+        kind, stage, reason = native_failure(result, remaining)
+        return f"Sampling profile unavailable [{stage}/{kind}]: {reason}", elapsed
     try:
         columns, rows = _read_csv_rows(directory)
     except (OSError, ValueError, csv.Error):
@@ -543,7 +663,7 @@ def _empty_rolling_diagnostic(
         return "No observations in the requested time/TAG scope.", elapsed
     if len(rows) > 1:
         return (
-            "Multiple entities matched. Read cadence with the same scope for per-entity intervals.",
+            "Multiple entities matched. Read stats(timeline=cadence) with the same scope for per-entity intervals.",
             elapsed,
         )
     row = dict(zip(columns, rows[0]))
@@ -589,7 +709,7 @@ def execute_request(request):
     if arm == "filesystem" and "progressiveExpansion" in request:
         expected_keys.add("progressiveExpansion")
     if arm == "filesystem":
-        expected_keys.update(key for key in ("segmentFunctions","segmentRouting") if key in request)
+        expected_keys.update(key for key in ("segmentFunctions","segmentRouting","unifiedWindows") if key in request)
     if arm == "filesystem" and "shapeBoundary" in request:
         expected_keys.add("shapeBoundary")
     if arm == "filesystem" and "coreExpansion" in request:
@@ -599,7 +719,9 @@ def execute_request(request):
     if arm == "filesystem" and "predicateRuns" in request:
         expected_keys.add("predicateRuns")
     if set(request) != expected_keys:
-        raise ValueError("runner request has an invalid shape")
+        missing = sorted(expected_keys - request.keys())
+        extra = sorted(request.keys() - expected_keys)
+        raise ValueError(f"invalid runner envelope: missing={missing}, unexpected={extra}")
     database = request["database"]
     executable = request["executable"]
     output_root = request["outputRoot"]
@@ -622,6 +744,49 @@ def execute_request(request):
         validation = validate_command(command, arm, database)
     else:
         parameters = normalize_fs_time_bounds(request["parameters"])
+        unified = request.get("unifiedWindows", False)
+        if type(unified) is not bool or (unified and not request["structuredPages"]):
+            raise ValueError("unifiedWindows requires structured pages")
+        if "window" in parameters and not unified:
+            raise UnsupportedParameter("window is disabled in this FS configuration")
+        public = parameters
+        if "timeline" in public:
+            if not request.get("samplingCadence") or public.get("command") != "stats" or public["timeline"] != "cadence":
+                raise UnsupportedParameter("timeline=cadence requires stats with samplingCadence enabled")
+            parameters = {key: value for key, value in public.items() if key != "timeline"}
+            parameters["command"] = "cadence"
+            conflicts = set(parameters) - {"command", "measurement", "startMs", "endMs", "tagName",
+                                          "tagOperator", "tagValue", "limit", "offset"}
+            if conflicts:
+                raise UnsupportedParameter("stats timeline=cadence does not accept: " + ", ".join(sorted(conflicts)))
+        if unified and parameters.get("command") == "stats" and "windows" in public and "window" not in public:
+            validate_window_fields("explicit", public)
+            validate_bin_aggregates("explicit", public, request.get("rollingWindows", False))
+        parameters, window_ranking = lower_stats_window(
+            parameters, explicit_available=request["filteredStats"], sliding_available=request.get("rollingWindows", False)
+        )
+        segment_top = public.get("top") if public.get("window") in ("condition", "variation", "session") else None
+        if unified and public.get("command") == "segments" and "top" in public:
+            raise UnsupportedParameter("segments.top is unsupported. Use limit for the visible page and next_offset to continue.")
+        if (unified and request["filteredStats"] and public.get("command") == "stats"
+                and "window" not in public and "windows" not in public
+                and isinstance(public.get("aggregates"), list)):
+            endpoints = [v for v in ("first", "last") if v in public["aggregates"]]
+            if endpoints:
+                advice = "Use window=explicit with one inclusive interval to compute first/last."
+                if ("startMs" in public and "endMs" in public
+                        and all(isinstance(v, str) and v in WINDOW_STATS_AGGREGATES for v in public["aggregates"])
+                        and len(public["aggregates"]) == len(set(public["aggregates"]))):
+                    retry = dict(public, window="explicit")
+                    retry["windows"] = [[retry.pop("startMs"), retry.pop("endMs")]]
+                    advice += " retry=" + json.dumps(retry, separators=(",", ":"))
+                raise UnsupportedParameter(f"Unwindowed stats.aggregates does not support {', '.join(endpoints)}. {advice}")
+        if unified and parameters.get("command") == "stats" and isinstance(parameters.get("aggregates"), list):
+            selected = list(parameters["aggregates"])
+            for value in ("min", "max"):
+                if value + "_at" in selected and value not in selected:
+                    selected.append(value)
+            parameters = dict(parameters, aggregates=selected)
         fixed_path = request["filesystemPath"]
         structured_pages = request["structuredPages"]
         compact_pages = request["compactPages"]
@@ -661,9 +826,9 @@ def execute_request(request):
             raise ValueError("rollingWindows requires a boolean and structured pages")
         sampling_cadence = request.get("samplingCadence", False)
         if type(sampling_cadence) is not bool or (
-            sampling_cadence and not rolling_windows
+            sampling_cadence and not structured_pages
         ):
-            raise ValueError("samplingCadence requires rollingWindows")
+            raise ValueError("samplingCadence requires structuredPages")
         predicate_runs = request.get("predicateRuns", False)
         if type(predicate_runs) is not bool or (
             predicate_runs and not structured_pages
@@ -684,6 +849,7 @@ def execute_request(request):
             shape_boundary=shape_boundary,
             segment_functions=segments,
             core_expansion=core_expansion,
+            core_policies=unified,
             progressive_expansion=progressive_expansion,
         )
         if (
@@ -703,6 +869,11 @@ def execute_request(request):
         ):
             requested_limit = _page_limit(parameters)
             fetch_parameters = dict(parameters, limit=requested_limit + 1)
+            if segment_top is not None:
+                # Keep a lookahead only inside the selected prefix. Fetch one row for its
+                # native schema if the offset is beyond top; the page discards that row.
+                remaining = max(1, segment_top - parameters.get("offset", 0))
+                fetch_parameters["limit"] = min(fetch_parameters["limit"], remaining)
             preceding = _ranked_rolling(parameters) and parameters.get("offset", 0) > 0
             if preceding:
                 fetch_parameters["offset"] -= 1
@@ -719,6 +890,7 @@ def execute_request(request):
                 shape_boundary=shape_boundary,
                 segment_functions=segments,
                 core_expansion=core_expansion,
+                core_policies=unified,
                 progressive_expansion=progressive_expansion,
             )
         validation = {
@@ -726,6 +898,7 @@ def execute_request(request):
             "tables": [fixed_path.rsplit("/", 1)[-1].removesuffix(".csv")],
             "fixedPath": fixed_path,
             "parameters": parameters,
+            **({"publicParameters": request["parameters"]} if {"window", "timeline"} & request["parameters"].keys() else {}),
         }
     deadline = time.monotonic() + timeout
     output_dir = _artifact_directory(output_root, call_id)
@@ -735,13 +908,18 @@ def execute_request(request):
                 "segments: match compares a regular reference interval (refStartMs/refEndMs, at least two finite samples) with equal-length windows in startMs/endMs at the same cadence. Gaps or missing values break a search window; inclusive time bounds, same entity, limit/offset page the ranked results. "
                 "periodicity ranks positive local Pearson autocorrelation peaks per regular finite series for lags 2..min(512, floor(n/2)). Score = correlation times pair_count/sample_count; ties favor shorter lags. period_samples is in data points. Empty for no eligible peaks or irregular series. Use limit for more candidates. Other functions: lag and min_by/max_by return candidate cores in UTC and epoch ms. "
                 "lag uses adjacent observations within the selected scope, excludes zero and nonfinite pairs; rise ranks largest positive change and fall ranks most negative change. Earlier start breaks score ties. "
-                "min_by/max_by return one observed minimum/maximum per entity (database tie choice). Variation and session rank by elapsed duration; "
+                "min_by/max_by return one observed minimum/maximum per entity (database tie choice). Variation and session rank by elapsed duration (order=asc|desc, default desc); "
                 "detail=true includes core bounds and sample count. Longer core then earlier start break ties; duration_ties counts equally long results. "
                 "variation uses first sample of each window and optional nonnegative delta (default zero). "
-                "form=core returns the native window; plateau and low_plateau require at least three core samples "
-                "and include strictly monotone flanks. low_plateau requires a lower median than both immediate neighborhoods. "
+                "form=core returns the native window; all plateau forms require at least three core samples "
+                "and include strictly monotone flanks. plateau accepts either flank direction; low_plateau/high_plateau require a core median below/above both flanking medians (up to 5 samples each) and extend on outward rises/falls. "
                 "session splits observations on gapMs. Supply measurement; inclusive time and TAG filters and limit/offset are supported."
             )
+            if unified:
+                help_text = help_text.partition(" Variation and session rank")[0]
+                help_text = help_text.replace("Other functions: lag", "Other functions: adjacent_change").replace("lag uses adjacent", "adjacent_change uses adjacent")
+                help_text += " Use stats.window=variation or session for interval segmentation. Supply measurement; time/TAG filters and limit/offset are supported."
+            help_text += "\n" + segment_paging_help()
         elif parameters["command"] == "boundary":
             help_text = (
                 "boundary: verify a candidate shape, per entity. Supply measurement, coreStartMs and coreEndMs "
@@ -766,9 +944,10 @@ def execute_request(request):
                 progressive_expansion,
                 shape_boundary,
                 segments,
+                unified_windows=unified,
             )
-            if route:
-                help_text += "\nChoose by input: a known threshold uses runs; unknown levels or plateau extents use segments/variation (plateau or low_plateau). For inactivity-delimited intervals use segments/session. For candidate points use min_by/max_by (or stats min_at/max_at); for a directional change use lag, then use the observed core with boundary if full event endpoints are needed."
+            if route and not unified:
+                help_text += "\nChoose by input: a known threshold uses runs; unknown levels or plateau extents use segments/variation (plateau, low_plateau or high_plateau). For inactivity-delimited intervals use segments/session. For candidate points use min_by/max_by (or stats min_at/max_at); for a directional change use lag, then use the observed core with boundary if full event endpoints are needed."
         stdout_path = output_dir / "stdout.txt"
         stderr_path = output_dir / "stderr.txt"
         stdout_path.write_text(help_text, encoding="utf-8")
@@ -791,43 +970,60 @@ def execute_request(request):
             [executable, "-disableISO8601", "-e", command],
             output_dir,
             timeout=timeout,
+            fs_diagnostics=arm == "filesystem",
             extra_environment=("IOTDB_USERNAME", "IOTDB_PASSWORD"),
         )
     page = None
-    if arm == "filesystem" and "windows" in parameters and result["error_kind"] is None:
-        page = _stats_windows_page(parameters, output_dir, fixed_path)
-    elif (
-        arm == "filesystem"
-        and structured_pages
-        and command is not None
-        and parameters["command"] in PAGE_COMMANDS
-        and result["error_kind"] is None
-    ):
-        page = _structured_page(
-            parameters,
-            output_dir,
-            compact_pages,
-            fixed_path=fixed_path,
-            progressive_expansion=progressive_expansion,
-        )
-        if (
-            sampling_cadence
-            and parameters["command"] == "rolling"
-            and not page["rows"]
-            and page["offset"] == 0
+    failure = {}
+    try:
+        if arm == "filesystem" and "windows" in parameters and result["error_kind"] is None:
+            page = _stats_windows_page(parameters, output_dir, fixed_path, window_ranking, unified_receipt=unified)
+        elif (
+            arm == "filesystem"
+            and structured_pages
+            and command is not None
+            and parameters["command"] in PAGE_COMMANDS
+            and result["error_kind"] is None
         ):
-            message, diagnostic_ms = _empty_rolling_diagnostic(
+            page = _structured_page(
                 parameters,
-                executable,
-                fixed_path,
-                database,
                 output_dir,
-                deadline - time.monotonic(),
+                compact_pages,
+                fixed_path=fixed_path,
+                progressive_expansion=progressive_expansion,
+                unified_receipt=unified,
+                segment_top=segment_top,
             )
-            page = {"cadence_diagnostic": message, **page}
-            timing["cli_process_ms"] += diagnostic_ms
+            if (
+                sampling_cadence
+                and not unified
+                and parameters["command"] == "rolling"
+                and not page["rows"]
+                and page["offset"] == 0
+            ):
+                message, diagnostic_ms = _empty_rolling_diagnostic(
+                    parameters,
+                    executable,
+                    fixed_path,
+                    database,
+                    output_dir,
+                    deadline - time.monotonic(),
+                )
+                page = {"cadence_diagnostic": message, **page}
+                timing["cli_process_ms"] += diagnostic_ms
+    except ResultFormatError as exc:
+        failure = {"errorKind": exc.kind, "stage": exc.stage, "message": str(exc)}
+    except (ValueError, KeyError, IndexError, csv.Error) as exc:
+        failure = {"errorKind": ResultFormatError.kind, "stage": ResultFormatError.stage,
+                   "message": f"{parameters['command']} could not decode the CLI result: {exc}"}
+
+    if arm == "filesystem" and result["error_kind"]:
+        kind, stage, message = native_failure(result, timeout)
+        failure = {"errorKind": kind, "stage": stage, "message": message}
+    if failure:
+        page = None
     result_kind = "page" if page is not None else "text"
-    model_stdout = "" if page is not None else result["stdout"]
+    model_stdout = "" if page is not None or failure else result["stdout"]
     model_truncated = False if page is not None else result["truncated"]
     metadata = {
         "arm": arm,
@@ -856,13 +1052,14 @@ def execute_request(request):
         ),
         "modelOutputBytes": _page_bytes(page) if page is not None else None,
     }
+    metadata.update(failure)
     metadata_path = output_dir / "metadata.json"
     metadata_path.write_text(
         json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     metadata_path.chmod(0o600)
     return {
-        "ok": result["error_kind"] is None,
+        "ok": not failure and result["error_kind"] is None,
         "resultKind": result_kind,
         "stdout": model_stdout,
         "stderr": result["stderr"],
@@ -875,33 +1072,45 @@ def execute_request(request):
         "stderrBytes": result["stderr_bytes"],
         "cliProcessMs": timing["cli_process_ms"],
         "artifactDirectory": str(output_dir),
+        **failure,
     }
+
+
+def dispatch_request(request):
+    try:
+        return execute_request(request)
+    except FsCommandError as exc:
+        params = request.get("parameters", {})
+        context = ""
+        if isinstance(params, dict):
+            context = str(params.get("command", ""))[:80]
+            if context == "stats":
+                mode = params.get("window") or ("explicit" if "windows" in params else None)
+                if mode:
+                    context += f"(window={str(mode)[:80]})"
+        return {"ok": False, "errorKind": exc.kind, "stage": exc.stage, "message": str(exc), "operation": context}
+    except OSError as exc:
+        return {"ok": False, "errorKind": "infrastructure_error", "stage": "runner", "message": str(exc)}
+    except ValueError as exc:
+        sql = isinstance(request, dict) and request.get("arm") == "sql"
+        return {"ok": False, "errorKind": "validation_error" if sql else "invalid_request",
+                "stage": "runner", "message": str(exc)}
+    except Exception as exc:
+        return {"ok": False, "errorKind": "infrastructure_error", "stage": "runner",
+                "message": f"{type(exc).__name__}: {exc}"}
 
 
 def main():
     raw = sys.stdin.buffer.read(MAX_REQUEST_BYTES + 1)
     if len(raw) > MAX_REQUEST_BYTES:
-        response = {
-            "ok": False,
-            "errorKind": "invalid_request",
-            "message": "request too large",
-        }
+        response = {"ok": False, "errorKind": "invalid_request", "stage": "runner", "message": "request too large"}
     else:
         try:
-            response = execute_request(json.loads(raw.decode("utf-8")))
-        except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as exc:
-            response = {
-                "ok": False,
-                "errorKind": "validation_error",
-                "message": str(exc),
-            }
-        # Preserve one structured trial record on infrastructure bugs.
-        except Exception as exc:
-            response = {
-                "ok": False,
-                "errorKind": "infrastructure_error",
-                "message": f"{type(exc).__name__}: {exc}",
-            }
+            request = json.loads(raw.decode("utf-8"))
+        except (UnicodeError, ValueError) as exc:
+            response = {"ok": False, "errorKind": "invalid_request", "stage": "runner", "message": str(exc)}
+        else:
+            response = dispatch_request(request)
     sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
 
 

@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 
 export const name = "iotdb-controlled-tool";
@@ -42,13 +42,129 @@ const FS_TAG_OPERATORS = ["eq", "neq", "regexp", "is-null", "not-null"];
 const FS_AGGREGATES = ["count", "min", "max", "sum", "avg", "median", "min_at", "max_at"];
 const MAX_MODEL_OUTPUT_BYTES = 40000;
 
+function fsError(kind, stage, message, operation) {
+  const error = new Error(`IoTDB ${kind} [${stage}${operation ? " / " + operation : ""}]: ${message}`);
+  error.code = kind;
+  error.stage = stage;
+  return error;
+}
+
+// A directory covers the current source response. The native query may itself have a
+// next_offset. Reading a cached slice must never change a query's rank or execute IoTDB.
+const INDEX_THRESHOLD = 8192;
+const SLICE_BYTES = 4096;
+const MAX_RESULT_REFS = 64;
+
+function textRecords(text) {
+  const records = [];
+  let part = "", size = 0;
+  for (const ch of text) {
+    const bytes = Buffer.byteLength(JSON.stringify(ch)) - 2;
+    if (size + bytes > SLICE_BYTES - 8) {
+      records.push(part);
+      part = "";
+      size = 0;
+    }
+    part += ch;
+    size += bytes;
+    if (ch === "\n") {
+      records.push(part);
+      part = "";
+      size = 0;
+    }
+  }
+  if (part) records.push(part);
+  return records;
+}
+
+class ResultPages {
+  entries = new Map();
+  salt = randomBytes(16);
+
+  index(text, page, sourceTruncated) {
+    const ref = "r_" + createHmac("sha256", this.salt).update(page ? "page:" : "text:").update(sourceTruncated ? "partial:" : "complete:")
+      .update(text).digest("hex").slice(0, 24);
+    if (!this.entries.has(ref)) {
+      let unit = "text_fragment", records, source;
+      if (page) {
+        const {rows, ...header} = page;
+        if (Buffer.byteLength(JSON.stringify(header)) <= 2048 &&
+            rows.every(row => Buffer.byteLength(JSON.stringify(row)) + 2 <= SLICE_BYTES)) {
+          unit = "row";
+          records = rows;
+          source = header;
+        }
+      }
+      // Handles text, a single wide row, and unusually wide metadata losslessly.
+      records ??= textRecords(text);
+      const starts = [0];
+      let bytes = 2;
+      for (let i = 0; i < records.length; i++) {
+        const n = Buffer.byteLength(JSON.stringify(records[i])) + 1;
+        if (bytes + n > SLICE_BYTES && i > starts.at(-1)) {
+          starts.push(i);
+          bytes = 2;
+        }
+        bytes += n;
+      }
+      if (this.entries.size >= MAX_RESULT_REFS) this.entries.delete(this.entries.keys().next().value);
+      this.entries.set(ref, {unit, records, starts, source, sourceTruncated});
+    }
+    return this.slice(ref, 0);
+  }
+
+  slice(ref, offset, limit) {
+    const item = this.entries.get(ref);
+    if (!item) throw fsError("resource_not_found", "result_ref", "Unknown or expired result_ref in this session; repeat the source request.");
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > item.records.length)
+      throw fsError("invalid_parameter", "result_ref", `offset must be in 0..${item.records.length} for this result_ref.`);
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 500))
+      throw fsError("invalid_parameter", "result_ref", "limit must be an integer in 1..500.");
+    const boundary = item.starts.find(start => start > offset) ?? item.records.length;
+    const end = limit === undefined ? boundary : Math.min(boundary, offset + limit);
+    const next = end < item.records.length ? end : null;
+    const result = {
+      type: "result_page", result_ref: ref, unit: item.unit,
+      ...(item.source ? {source_page: item.source} : {}),
+      ...(item.sourceTruncated ? {source_truncated: true} : {}),
+      ...(offset === 0 ? {page_offsets: item.starts, count_in_ref: item.records.length} : {}),
+      offset, returned_count: end - offset, next_offset: next,
+      ...(next === null ? {} : {read_next: {command: "cat", from: ref, offset: next}}),
+    };
+    if (item.unit === "row" && offset === 0) {
+      // These are the actual first and last keys on each slice, even for ranked output.
+      const key = ["window_index", "time", "first_time", "observed_at", "period_samples"]
+        .find(name => item.source.columns.includes(name));
+      if (key) {
+        const column = item.source.columns.indexOf(key);
+        const bounds = item.starts.map((start, n) => [
+          item.records[start]?.[column], item.records[(item.starts[n + 1] ?? item.records.length) - 1]?.[column],
+        ]);
+        if (Buffer.byteLength(JSON.stringify(bounds)) <= 768)
+          result.index_keys = {column:key, first_last_by_page:bounds};
+      }
+    }
+    if (item.unit === "row") result.rows = item.records.slice(offset, end);
+    else result.text = item.records.slice(offset, end).join("");
+    return JSON.stringify(result);
+  }
+
+  read(args) {
+    if (args.command !== "cat" || Object.keys(args).some(k => !["command","from","offset","limit"].includes(k)))
+      throw fsError("unsupported_parameter", "result_ref", "Use cat(from=result_ref, offset?, limit?) to read stored output.");
+    const stdout = this.slice(args.from, args.offset ?? 0, args.limit);
+    return {ok:true, resultKind:"text", stdout, stderr:"", page:null, exitCode:0, errorKind:null,
+      timedOut:false, truncated:false, stdoutBytes:0, stderrBytes:0, cliProcessMs:0};
+  }
+}
+
 // Page positions bind the displayed row to its original field, entity and inclusive interval.
 class CandidatePages {
   pages = new Map();
 
   attach(args, page) {
-    const rolling = args.command === "rolling";
-    if (!page?.rows.length || !(rolling || (args.command === "stats" && args.windows))) return;
+    const rolling = args.command === "rolling" || args.window === "sliding";
+    if (!page?.rows.length || !(rolling || (args.command === "stats" && (args.windows || args.window === "fixed")))) return;
     const tags = page.columns.filter((key) => key.startsWith("tag."));
     // A typed read currently binds at most one TAG predicate.
     if (tags.length > 1) return;
@@ -93,20 +209,32 @@ class CandidatePages {
   async read(args, runChild) {
     const stats = args.command === "stats";
     const keys = ["command", "from", "positions", "offset", "limit", ...(stats ? ["aggregates", "parts"] : [])];
-    if (!(stats || args.command === "cat") || Object.keys(args).some(k => !keys.includes(k)))
-      throw Error("from binds the field, time and TAG. Use cat or stats with positions, offset and limit; stats also accepts aggregates and parts.");
+    if (!(stats || args.command === "cat"))
+      throw fsError("unsupported_parameter", "candidate_ref", `from is supported by cat and stats; received ${args.command}`);
+    const extra = Object.keys(args).filter(k => !keys.includes(k));
+    if (extra.length)
+      throw fsError("unsupported_parameter", "candidate_ref", `${args.command}(from) does not accept ${extra.join(", ")}. The reference binds the field, time and TAG. Available: ${keys.join(", ")}`);
     const source = this.pages.get(args.from);
-    if (!source) throw Error("Unknown candidate_ref in this session.");
-    const positions = args.positions ?? source.map((_, i) => i + 1);
-    if (!Array.isArray(positions) || !positions.length || positions.length !== new Set(positions).size ||
-        positions.some(i => !Number.isInteger(i) || i < 1 || i > source.length))
-      throw Error("positions must be distinct one-based row numbers on the referenced page.");
+    if (!source) throw fsError("resource_not_found", "candidate_ref", `Unknown candidate_ref ${JSON.stringify(args.from)} in this session; use candidate_ref from a returned page.`);
+    const positions = args.positions === undefined ? source.map((_, i) => i + 1) : args.positions;
+    if (!Array.isArray(positions) || !positions.length)
+      throw fsError("invalid_parameter", "candidate_ref", "positions requires a nonempty array of one-based row numbers.");
+    const seen = new Set();
+    for (const [i, pos] of positions.entries()) {
+      if (!Number.isInteger(pos) || pos < 1 || pos > source.length)
+        throw fsError("invalid_parameter", "candidate_ref", `positions[${i}]=${JSON.stringify(pos)}; expected an integer in 1..${source.length}.`);
+      if (seen.has(pos))
+        throw fsError("invalid_parameter", "candidate_ref", `positions[${i}] repeats row ${pos}; include each row once.`);
+      seen.add(pos);
+    }
     const {offset = 0, limit = 200, parts = 1} = args;
-    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 500 ||
-        !Number.isInteger(parts) || parts < 1 || parts > 256)
-      throw Error("Require offset >= 0, limit 1..500 and parts 1..256.");
+    for (const [name, value, min, max] of [["offset", offset, 0, Number.MAX_SAFE_INTEGER], ["limit", limit, 1, 500], ["parts", parts, 1, 256]]) {
+      if (!Number.isSafeInteger(value) || value < min || value > max)
+        throw fsError("invalid_parameter", "candidate_ref", `${name}=${JSON.stringify(value)}; expected an integer in ${min}..${max}.`);
+    }
     const entries = positions.map(pos => ({...source[pos - 1], pos}));
-    if (entries.some(e => e.hi - e.lo + 1 < parts)) throw Error("Selected interval is shorter than parts in milliseconds.");
+    const short = entries.find(e => e.hi - e.lo + 1 < parts);
+    if (short) throw fsError("parameter_conflict", "candidate_ref", `parts=${parts} exceeds the ${short.hi - short.lo + 1} milliseconds in row ${short.pos}.`);
     const page = {columns: [], rows: [], offset, limit, null_value: null, returned_rows: 0,
       has_more: false, next_offset: null};
     let skip = offset;
@@ -115,7 +243,7 @@ class CandidatePages {
     async function fetch(params) {
       const value = await runChild(params, ++calls);
       duration += value.cliProcessMs; stdoutBytes += value.stdoutBytes; stderrBytes += value.stderrBytes;
-      if (value.resultKind !== "page" || value.timedOut) throw Error("Incomplete candidate read.");
+      if (value.resultKind !== "page" || value.timedOut) throw fsError(value.timedOut ? "tool_timeout" : "result_format_error", "candidate_read", `Expected a complete ${params.command} page; received ${value.resultKind}, timedOut=${value.timedOut}.`);
       page.null_value = value.page.null_value;
       return value.page;
     }
@@ -123,7 +251,7 @@ class CandidatePages {
       if (skip) { skip--; return true; }
       const n = Buffer.byteLength(JSON.stringify(row)) + 1;
       if (page.rows.length === limit || bytes + n + Buffer.byteLength(JSON.stringify(page.columns)) + 512 > MAX_MODEL_OUTPUT_BYTES) {
-        if (!page.rows.length) throw Error("Candidate row exceeds output budget.");
+        if (!page.rows.length) throw fsError("result_limit", "candidate_read", "One candidate row exceeds the 40000-byte page budget.");
         page.has_more = true;
         return false;
       }
@@ -153,7 +281,7 @@ class CandidatePages {
           const ix = p.columns.indexOf("window_index");
           page.columns = ["candidate_position", "part", ...p.columns.filter((_, i) => i !== ix)];
           for (const row of p.rows) {
-            if (!batch[row[ix]]) throw Error("Invalid backend window index.");
+            if (!batch[row[ix]]) throw fsError("result_format_error", "result_decode", `Unexpected window_index=${row[ix]} for a batch of ${batch.length} windows.`);
             if (!append([...batch[row[ix]], ...row.filter((_, i) => i !== ix)])) break;
           }
           cursor = p.next_offset;
@@ -167,7 +295,7 @@ class CandidatePages {
             endMs:e.hi, offset:cursor, limit:Math.min(500, skip + limit - page.rows.length + 1)});
           // Normalise the shape so selections of different fields can share a page.
           const t = p.columns.indexOf("time"), v = p.columns.indexOf(e.measurement);
-          if (t < 0 || v < 0) throw Error("Expected time and selected field in cat result.");
+          if (t < 0 || v < 0) throw fsError("result_format_error", "result_decode", `Expected time and ${e.measurement} in cat columns; received ${p.columns.join(", ")}.`);
           page.columns = ["candidate_position","time","field","value"];
           for (const row of p.rows) if (!append([e.pos,row[t],e.measurement,row[v]])) break;
           cursor = p.next_offset;
@@ -298,18 +426,21 @@ function run(request, config, signal) {
       }
     };
     signal.addEventListener("abort", abort, { once: true });
-    child.once("error", reject);
+    const runnerError = (message) => request.arm === "filesystem"
+      ? fsError("infrastructure_error", "runner_transport", message) : new Error(message);
+    child.once("error", error => reject(runnerError(error.message)));
+    child.stdin.on("error", error => reject(runnerError(error.message)));
     child.once("close", (code, childSignal) => {
       signal.removeEventListener("abort", abort);
       const err = Buffer.concat(stderr).toString("utf8");
       if (stdoutBytes > cap || stderrBytes > cap) {
-        reject(new Error("controlled runner output exceeded 1 MiB"));
+        reject(runnerError("controlled runner output exceeded 1 MiB"));
         return;
       }
       if (code !== 0) {
         reject(
-          new Error(
-            `controlled runner exited with ${code ?? childSignal ?? "unknown"}: ${err}`,
+          runnerError(
+            `controlled runner exited with ${code ?? childSignal ?? "unknown"}: ${err.slice(0, 600)}`,
           ),
         );
         return;
@@ -318,10 +449,15 @@ function run(request, config, signal) {
       try {
         response = JSON.parse(Buffer.concat(stdout).toString("utf8"));
       } catch {
-        reject(new Error(`controlled runner returned invalid JSON: ${err}`));
+        reject(runnerError(`controlled runner returned invalid JSON: ${err.slice(0, 600)}`));
         return;
       }
       if (response?.ok !== true) {
+        if (request.arm === "filesystem") {
+          reject(fsError(response?.errorKind ?? "runner_error", response?.stage ?? "runner",
+            response?.message ?? "Runner returned a failure without a diagnostic.", response?.operation ?? request.parameters?.command));
+          return;
+        }
         reject(
           new Error(
             `IoTDB ${response?.errorKind ?? "tool_error"}: ${response?.message ?? "command rejected"}`,
@@ -397,7 +533,7 @@ export async function apply(ctx, rawConfig = {}) {
     : {
         command: {
           type: "string",
-          enum: [...FS_COMMANDS, ...(config.segmentFunctions ? ["segments"] : []), ...(config.shapeBoundary ? ["boundary"] : []), ...(config.coreExpansion ? ["expand"] : []), ...(config.predicateRuns ? ["runs"] : []), ...(config.rollingWindows ? ["rolling"] : []), ...(config.samplingCadence ? ["cadence"] : [])],
+          enum: [...FS_COMMANDS, ...(config.segmentFunctions ? ["segments"] : []), ...(config.shapeBoundary ? ["boundary"] : []), ...(config.coreExpansion ? ["expand"] : []), ...(config.predicateRuns ? ["runs"] : []), ...(config.rollingWindows ? ["rolling"] : [])],
           required: true,
           description:
             "Read-only operation. Use help with no other parameters to receive the complete contract.",
@@ -418,12 +554,12 @@ export async function apply(ctx, rawConfig = {}) {
         limit: {
           type: "integer",
           description:
-            "Requested page size from 1 through 500; cat, head, and tail only. Defaults to 200 for cat/head and 10 for tail.",
+            `Requested page size from 1 through 500; cat, head, and tail${config.segmentFunctions ? " and segments" : " only"}. Defaults to 200 for cat/head and 10 for tail.`,
         },
         offset: {
           type: "integer",
           description:
-            "Number of rows to skip, starting at 0; cat and head only. Omit for zero.",
+            `Number of rows to skip, starting at 0; cat and head${config.segmentFunctions ? " and segments" : " only"}. Omit for zero.`,
         },
         tagName: {
           type: "string",
@@ -448,7 +584,7 @@ export async function apply(ctx, rawConfig = {}) {
     }
     parameters.function = {type: "string", enum: ["variation","session","lag","min_by","max_by","periodicity","match"], description: "Window, adjacent-change, extremum, cycle-period or reference-window matching function."};
     parameters.direction = {type: "string", enum: ["rise","fall"], description: "Required by lag. Ranks positive rises or negative falls, strongest first."};
-    parameters.form = {type: "string", enum: ["core","plateau","low_plateau"], description: "Variation interval form; defaults to core."};
+    parameters.form = {type: "string", enum: ["core","plateau","low_plateau","high_plateau"], description: "Variation: core (default), plateau (either direction), low_plateau/high_plateau (core below/above both flanking medians)."};
     parameters.delta = {type: "number", description: "Variation tolerance relative to each segment's first value."};
     parameters.gapMs = {type: "integer", description: "Session inactivity gap in milliseconds."};
   }
@@ -463,14 +599,14 @@ export async function apply(ctx, rawConfig = {}) {
   if (!sql && config.rollingWindows) {
     Object.assign(parameters, {
       widthMs: { type: "integer", description: "Duration of a complete rolling window in milliseconds; requires measurement, cadenceMs and metric." },
-      cadenceMs: { type: "integer", description: `Sampling period in milliseconds.${config.samplingCadence ? " The cadence command measures it per entity within the requested scope." : ""} Windows contain widthMs/cadenceMs consecutive finite observations. Gaps break windows.` },
+      cadenceMs: { type: "integer", description: `Sampling period in milliseconds.${config.samplingCadence ? " stats(timeline=cadence) measures observed spacing; cadenceMs sets the sliding grid." : ""} Windows contain widthMs/cadenceMs consecutive finite observations. Gaps break windows.` },
       strideSamples: { type: "integer", description: "Advance by this many samples within each continuous series; default 1." },
       metric: { type: "string", enum: ["avg", "range", "var_samp"], description: "Rolling statistic, returned with first_time, last_time and sample_count." },
       order: { type: "string", enum: ["time", "asc", "desc"], description: "Rolling result order: chronological (default), or rank per TAG tuple by score. Ties use earliest start." },
       top: { type: "integer", description: "For ranked rolling output only, keep 1..500 windows per entity (default 1)." },
     });
     for (const key of ["measurement", "startMs", "endMs", "tagName", "offset", "limit"]) {
-      parameters[key].description += config.samplingCadence ? " Also supported by rolling and cadence." : " Also supported by rolling.";
+      parameters[key].description += config.samplingCadence ? " Also supported by rolling and stats(timeline=cadence)." : " Also supported by rolling.";
     }
   }
   if (!sql && config.predicateRuns) {
@@ -519,15 +655,96 @@ export async function apply(ctx, rawConfig = {}) {
     parameters.positions = { type: "array", items: {type:"integer"}, description:"With from: distinct one-based row numbers in desired order; default all rows on the referenced page." };
     parameters.parts = {type:"integer", description:"stats with from: equal-duration subdivisions per selected interval, 1..256 (default 1); empty bins omit rows."};
   }
+  const resultPages = !sql && config.structuredPages && booleanConfig(rawConfig, "indexedResults", false)
+    ? new ResultPages() : null;
+  if (resultPages) {
+    const readResult = "cat(from=result_ref, offset?, limit?) reads a cached result slice. page_offsets index this response; source_page.next_offset continues the original query.";
+    if (parameters.from) parameters.from.description += " " + readResult;
+    else parameters.from = {type:"string", description:readResult};
+  }
+  const aggregateChoices = {
+    stats: FS_AGGREGATES, explicit: parameters.aggregates?.items.enum, fixed: parameters.aggregates?.items.enum,
+    sliding: parameters.metric?.enum, condition: ["sample_count"], variation: ["sample_count"], session: ["sample_count"],
+  };
+  const timelineStats = !sql && config.samplingCadence;
+  if (timelineStats) {
+    parameters.timeline = {type: "string", enum: ["cadence"],
+      description: "stats only: measure observed timestamp spacing per entity for one measurement, optionally scoped by time and TAG."};
+  }
+  const windowKinds = [];
+  if (!sql && config.structuredPages) {
+    if (config.filteredStats) windowKinds.push("explicit", "fixed");
+    if (config.rollingWindows) windowKinds.push("sliding");
+    if (config.predicateRuns) windowKinds.push("condition");
+    if (config.segmentFunctions) windowKinds.push("variation", "session");
+  }
+  const unified = windowKinds.length > 0 && booleanConfig(rawConfig, "unifiedWindows", true);
+  if (!unified && !sql && config.segmentFunctions) {
+    const spec = parameters.order ?? {type:"string", enum:[], description:""};
+    parameters.order = {...spec, enum:[...new Set([...spec.enum, "asc", "desc"])],
+      description:(spec.description + " Variation/session: duration_ms asc/desc (default desc).").trim()};
+  }
+  if (unified) {
+    // The legacy profile still exposes the original enums for historical replay.
+    parameters.command.enum = parameters.command.enum.filter(k => !["rolling", "runs", "boundary"].includes(k));
+    if (config.coreExpansion) {
+      parameters.reversalPolicy = {type: "string", enum: config.shapeBoundary ? ["stop", "bridge_short"] : ["stop"],
+        description: "expand around a known core: stop at the first reversal (default)." +
+          (config.shapeBoundary ? " bridge_short requires a new extreme within 3 steps and depth within the median of up to 5 recent absolute steps; scans up to 512 samples per side." : "")};
+      parameters.flatEndpoint = {type: "string", enum: ["include", "exclude"],
+        description: "expand: at an exterior tie keep the reached endpoint (include, default) or drop it (exclude). Both stop there and retain the core."};
+    }
+    if (parameters.form) parameters.form.description = "stats variation: core returns the detected samples; plateau adds strict flanks; low_plateau/high_plateau select cores below/above both flanking medians. See help for eligibility.";
+    if (parameters.function) {
+      parameters.function.enum = parameters.function.enum.filter(k => !["variation", "session"].includes(k))
+        .map(k => k === "lag" ? "adjacent_change" : k);
+      parameters.direction.description = "adjacent_change: rise ranks positive differences, fall ranks negative differences, strongest first.";
+    }
+    parameters.window = {type: "string", enum: windowKinds, description: "stats: choose one mode. Its help row lists compatible fields, aggregates and sortBy."};
+    const binMetrics = parameters.aggregates?.items.enum ?? [];
+    const metrics = new Set(binMetrics);
+    const metricHelp = [];
+    if (config.filteredStats) metricHelp.push(`fixed/explicit: one or more of ${binMetrics.join(", ")}; ordinary stats excludes first/last`);
+    if (config.rollingWindows) {
+      metricHelp.push(`sliding: exactly one of ${parameters.metric.enum.join(", ")}`);
+      for (const metric of parameters.metric.enum) metrics.add(metric);
+      delete parameters.metric;
+    }
+    if (config.predicateRuns || config.segmentFunctions) {
+      metrics.add("sample_count");
+      metricHelp.push(`${windowKinds.filter(k => ["condition", "variation", "session"].includes(k)).join("/")}: omit or [sample_count]`);
+    }
+    parameters.aggregates = {type: "array", items: {type: "string", enum: [...metrics]},
+      description: metricHelp.join(". ")};
+    parameters.sortBy = {type: "string", description: "fixed/explicit: selected statistic except first/last; sliding: selected aggregate; condition: first_time; variation/session: duration_ms asc/desc (default desc)."};
+    parameters.order = {type: "string", enum: ["asc", "desc"], description: "Result order on sortBy; applies before pagination."};
+    if (config.filteredStats || config.rollingWindows) {
+      parameters.widthMs = {type: "integer", description: "Window width in milliseconds for fixed or sliding windows."};
+    }
+    parameters.top = {type: "integer", description: "stats window only: select 1..500 ranked results before paging. Per entity for sliding; global for fixed/explicit and ordered segments."};
+    for (const key of ["coreStartMs", "coreEndMs"]) {
+      if (parameters[key]) parameters[key] = {...parameters.startMs, description: "Inclusive observed core endpoint, UTC datetime or epoch ms."};
+    }
+    parameters.measurement.description = "FIELD identifier; window calculations bind one series per entity and field.";
+    parameters.tagName.description = "TAG column filter for row reads and supported analyses. Requires tagOperator.";
+    if (parameters.function) parameters.function.description = "iotdb_fs(command=segments): adjacent_change ranks adjacent sample pairs by signed change (candidate cores); min_by/max_by locate an extreme sample; periodicity ranks periods in samples; match ranks reference-window shape distances.";
+    parameters.limit.description = "Maximum rows returned on this page; does not select the ranked candidate set.";
+    parameters.offset.description = "Rows already consumed in this result order; use next_offset to resume.";
+    if (parameters.op) parameters.op.description = "Condition window: comparison on the original sequence; false and NULL break the run.";
+    if (parameters.threshold) parameters.threshold.description = "Condition window: finite decimal threshold.";
+  }
+  if (!sql && config.segmentFunctions) {
+    parameters.limit.description += " For segments, 1..500 rows per page (default 1); resume at next_offset.";
+  }
   let callCount = 0;
   const { defineTool } = await import(config.toolsModule);
-  ctx.tools.register(
+  const makeTool = (inputParameters) =>
     defineTool({
       name: toolName,
       description: sql
         ? `Execute one read-only IoTDB table-dialect SQL statement restricted to database ${config.database}.`
         : `Read the fixed IoTDB filesystem object ${config.filesystemPath} through typed, read-only operations. The path and CSV output format are fixed. ${config.structuredPages ? `Data reads return bounded structured pages with next_offset.${config.compactPages ? " Time and numeric measurements use JSON numbers while TAG values remain strings." : ""}` : "Data reads return raw CSV text for the typed-interface ablation."}${config.filteredStats ? " Stats can apply typed time and TAG filters before controlled aggregation." : ""} Call help for complete command-specific parameter rules.`,
-      parameters,
+      parameters: inputParameters,
       output: {
         schema: {
           type: "object",
@@ -548,6 +765,7 @@ export async function apply(ctx, rawConfig = {}) {
                   additionalProperties: false,
                   properties: {
                     query: { type: "string" },
+                    boundary_rule: { type: "string" },
                     field_meanings: { type: "array", items: { type: "string" } },
                     columns: {
                       type: "array",
@@ -578,6 +796,8 @@ export async function apply(ctx, rawConfig = {}) {
                     },
                     ...(config.samplingCadence ? { cadence_diagnostic: { type: "string" } } : {}),
                     ...(candidatePages ? {candidate_ref:{type:"string"}} : {}),
+                    empty_reason: { type: "string" },
+                    time_bounds_utc: { type: "string" },
                     ranking: { type: "string" },
                     ...(config.progressiveExpansion ? { status: { type: "string", enum: ["no_matching_core"] } } : {}),
                     null_value: { oneOf: [{ type: "string" }, { type: "null" }], required: true },
@@ -610,6 +830,8 @@ export async function apply(ctx, rawConfig = {}) {
                 if (Buffer.byteLength(compact) < Buffer.byteLength(text)) text = compact;
               }
             }
+            if (resultPages && Buffer.byteLength(text) > INDEX_THRESHOLD)
+              text = resultPages.index(text, value.page, false);
             return [{ type: "text", text }];
           }
           let text = value.stdout;
@@ -623,7 +845,9 @@ export async function apply(ctx, rawConfig = {}) {
           return [
             {
               type: "text",
-              text: config.structuredPages ? boundedText(text) : text,
+              text: resultPages && Buffer.byteLength(text) > INDEX_THRESHOLD
+                ? resultPages.index(text, null, value.truncated)
+                : config.structuredPages ? boundedText(text) : text,
             },
           ];
         },
@@ -665,18 +889,28 @@ export async function apply(ctx, rawConfig = {}) {
                 ...(config.shapeBoundary ? { shapeBoundary: true } : {}),
                 ...(config.coreExpansion ? { coreExpansion: true } : {}),
                 ...(config.predicateRuns ? { predicateRuns: true } : {}),
+                ...(unified ? {unifiedWindows: true} : {}),
                 parameters: args,
               }),
         };
+        if (resultPages && typeof args.from === "string" && args.from.startsWith("r_")) {
+          return resultPages.read(args);
+        }
+        if (resultPages && !candidatePages && args.from !== undefined)
+          throw fsError("resource_not_found", "result_ref", "Expected a result_ref from this session.");
         if (candidatePages && args.from !== undefined) {
           const deadline = Date.now() + config.timeoutSeconds * 1000;
-          return candidatePages.read(args, (parameters, n) => {
+          const value = await candidatePages.read(args, (parameters, n) => {
             const remaining = (deadline - Date.now()) / 1000;
-            if (remaining <= 0 || exec.signal.aborted) throw Error("Candidate read timed out.");
+            if (remaining <= 0 || exec.signal.aborted) throw fsError("tool_timeout", "candidate_read", "Candidate read reached the session deadline or was aborted.");
             return run({...request, parameters, callId:request.callId + "-" + n, timeoutSeconds:remaining}, config, exec.signal);
           });
+          if (unified && !value.page.returned_rows) {
+            value.page.empty_reason = args.offset ? "offset_past_end" : "no_matching_rows";
+          }
+          return value;
         }
-        if (args.positions !== undefined || args.parts !== undefined) throw Error("positions and parts require from.");
+        if (args.positions !== undefined || args.parts !== undefined) throw fsError("missing_parameter", "candidate_ref", `${["positions", "parts"].filter(k => args[k] !== undefined).join(", ")} requires from (the candidate_ref on a returned page).`);
         const response = await run(
           request,
           config,
@@ -686,9 +920,47 @@ export async function apply(ctx, rawConfig = {}) {
           candidatePages.attach(args, response.page);
           if (args.command === "help") response.stdout += "\n" + referenceHelp + "\n";
         }
+        if (resultPages && args.command === "help")
+          response.stdout += "\nLong results include page_offsets and a result_ref. Use cat(from=result_ref, offset=page_offset) to read cached rows or text; source_page.next_offset continues the original query.\n";
         const { artifactDirectory: _artifactDirectory, ...modelValue } = response;
         return modelValue;
       },
-    }),
-  );
+    });
+  const tool = makeTool(parameters);
+  const aliases = [...(unified && config.shapeBoundary ? ["boundary"] : []), ...(timelineStats ? ["cadence"] : [])];
+  const lagTool = unified && config.segmentFunctions
+    ? makeTool({...parameters, function: {...parameters.function, enum: ["lag"]}}) : null;
+  const compatibilityTool = aliases.length
+    ? makeTool({...parameters, command: {...parameters.command, enum: aliases}})
+    : null;
+  ctx.tools.register(sql ? tool : {
+    ...tool,
+    async execute(args, exec) {
+      try {
+        const target = lagTool && args?.command === "segments" && args.function === "lag"
+          ? lagTool : aliases.includes(args?.command) ? compatibilityTool : tool;
+        return await target.execute(args, exec);
+      } catch (error) {
+        if (error?.name !== "ToolArgsError") throw error;
+        // dsh validates the flat public schema before the FS contract can run.
+        const record = args && typeof args === "object" && !Array.isArray(args);
+        const unknownKeys = record ? Object.keys(args).filter(k => !Object.hasOwn(parameters, k)) : [];
+        const names = args?.aggregates;
+        const unknownNames = Array.isArray(names) && parameters.aggregates?.items?.enum
+          ? names.filter(v => typeof v === "string" && !parameters.aggregates.items.enum.includes(v)) : [];
+        const unknownCommand = typeof args?.command === "string" && !parameters.command.enum.includes(args.command);
+        const unknownMode = typeof args?.window === "string" && parameters.window && !parameters.window.enum.includes(args.window);
+        const kind = unknownKeys.length || unknownNames.length || unknownCommand || unknownMode ? "unsupported_parameter"
+          : record && !Object.hasOwn(args, "command") ? "missing_parameter" : "invalid_parameter";
+        const mode = args?.window ?? (args?.windows !== undefined || args?.from !== undefined ? "explicit" : "stats");
+        let reasons = error.violations ?? [error.message];
+        if (unknownNames.length && args?.command === "stats" && Object.hasOwn(aggregateChoices, mode) && aggregateChoices[mode]) {
+          // The flat enum in dsh's error spans modes. Give only choices valid for this operation.
+          reasons = [`${mode}.aggregates unsupported: ${unknownNames.join(", ")}. Available: ${aggregateChoices[mode].join(", ")}.`,
+            ...reasons.filter(v => !/^"aggregates\[\d+\]" must be one of /.test(v))];
+        }
+        throw fsError(kind, "schema", reasons.join("; "), args?.command);
+      }
+    },
+  });
 }

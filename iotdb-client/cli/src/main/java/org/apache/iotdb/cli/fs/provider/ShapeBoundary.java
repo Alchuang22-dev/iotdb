@@ -39,7 +39,10 @@ final class ShapeBoundary {
   private boolean clippedLeft, clippedRight, broken;
   long count;
 
-  ShapeBoundary(ReadOptions.Window core) {
+  private final boolean includeFlatEndpoint;
+
+  ShapeBoundary(ReadOptions.Window core, boolean includeFlatEndpoint) {
+    this.includeFlatEndpoint = includeFlatEndpoint;
     this.core = core;
   }
 
@@ -103,7 +106,7 @@ final class ShapeBoundary {
     String stop;
   }
 
-  private static Flank verify(Sample anchor, List<Sample> outside, int direction, boolean clipped) {
+  private Flank verify(Sample anchor, List<Sample> outside, int direction, boolean clipped) {
     List<Sample> points = new ArrayList<>(outside.size() + 1);
     points.add(anchor);
     points.addAll(outside);
@@ -118,8 +121,8 @@ final class ShapeBoundary {
       }
       int sign = next.compareTo(value);
       if (sign == 0) {
-        if (end > 0) end--;
-        result.stop = "flat_background";
+        if (!includeFlatEndpoint && end > 0) end--;
+        result.stop = includeFlatEndpoint ? "flat" : "flat_background";
         break;
       }
       if (direction == 0) direction = sign;

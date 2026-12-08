@@ -1,0 +1,11 @@
+{
+  "base": "7ca76a90609ca4d8754968fa210419c55b09f261846801947183ea22dc04fc8f",
+  "profile": "table",
+  "production": "read.samples",
+  "selector": "cat/from/*",
+  "trace": ["832#fs-command-errors-pair-v1/new/seq51", "730#fs-command-errors-pair-v1/new/seq43"],
+  "action": "index_result_page",
+  "existing": "The source page already has an offset and next_offset, and cat can read by a session-local reference.",
+  "gap": "Limiting the native page to 40000 bytes still exposes it on the first model turn; fixed windows returned 39863 bytes in a single tool message.",
+  "preserve": "Index the rendered response at the transport layer. Keep the source query cursor, result order, exact values, candidate positions and compact short output. Snapshot reads use no database calls; raw ablations retain their original contract."
+}

@@ -35,7 +35,11 @@ final class MonotoneExpansion {
   long left, right, coreCount, sampleCount;
   String leftStop, rightStop = "scope_end";
 
-  MonotoneExpansion(ReadOptions.Window core) {
+  private final boolean includeFlatEndpoint;
+  private long suffixSecondTime, priorRightTime;
+
+  MonotoneExpansion(ReadOptions.Window core, boolean includeFlatEndpoint) {
+    this.includeFlatEndpoint = includeFlatEndpoint;
     this.core = core;
   }
 
@@ -57,6 +61,13 @@ final class MonotoneExpansion {
         leftStop = !includeSuffix && suffixEdges > 0 ? "reversal" : suffixStop;
         right = time;
         sampleCount = coreCount + (includeSuffix ? suffixEdges : 0);
+        if (!includeFlatEndpoint && "flat".equals(leftStop)) {
+          leftStop = "flat_background";
+          if (includeSuffix && suffixEdges > 0) {
+            left = suffixSecondTime;
+            sampleCount--;
+          }
+        }
       }
     } else if (time > core.getEnd()) {
       if (!ended) {
@@ -66,9 +77,17 @@ final class MonotoneExpansion {
       int direction = value == null ? 0 : value.compareTo(previous);
       if (direction == 0 || (rightDirection != 0 && direction != rightDirection)) {
         rightStop = value == null ? "nonfinite" : direction == 0 ? "flat" : "reversal";
+        if (!includeFlatEndpoint && "flat".equals(rightStop)) {
+          rightStop = "flat_background";
+          if (right > core.getEnd()) {
+            right = priorRightTime;
+            sampleCount--;
+          }
+        }
         stopped = true;
       } else {
         rightDirection = direction;
+        priorRightTime = right;
         right = time;
         sampleCount++;
       }
@@ -89,6 +108,7 @@ final class MonotoneExpansion {
     } else {
       if (suffixEdges > 0) suffixStop = "reversal";
       suffixStart = previousTime;
+      suffixSecondTime = time;
       suffixEdges = 1;
     }
     suffixDirection = direction;

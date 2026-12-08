@@ -121,10 +121,12 @@ under the License.
 
 **先校准评分，再验收补丁，最后才调度 dsh。** 评测端从开发 trace 找出第一个能用回包值复核的子任务差异，用相同实体、窗口和单位，经现有 SQL/S+ 交叉检查。分别记录查询生成错误、可重复的接口代价、参考语义冲突与仍未知的归因。评分争议进入独立的 `score-review.json`，注明原评分版本、证据与重开条件。受影响的题在争议解决前只用于诊断或准备，不参与新一轮严格评分选型。原始分数继续归档。
 
+**FS 改动先归并语法，再实现。** 以当前保留版的 Table/Tree 语法树为父版本。先将开发 trace 的请求定位到已有产生式，列出已有参数组合、等价调用链以及历史回退原因。语义已覆盖时登记复用，只有取证充分的缺口才能提议在原节点合并参数。评测端在写候选代码之前冻结父树、提案、合并树与反例；实现须通过语法比对和原有行为验收才获得 dsh 配对资格。累计预算随父树继承。新根命令和存在语义冲突的变更转为单独设计评审。[语法树、合并规则与操作示例](interface_loop/FS_GRAMMAR.md)
+
 **可执行验收入口。** 服务器目录为 `/data/zzy/iotdb-fs-exp/experiments/fsview-interface-loop-v1`。每轮单独建目录。评测侧冻结父接口、正常运行需要的源文件、允许修改的文件、目标性质、须保持的历史契约及反例、候选尝试上限、开发选题与分发参数。目标与历史性质由候选目录之外的检查器判定；每项给出通过状态和反例位置。对已有接口还需检查可见参数、分页、错误与原始输出。Codex 可从公开契约与失败的合成反例返工。评测侧的参考表、病例分析与密封题内容不进入其输入。采用 Post-SQLFix 的提交前验收与有限重试，只在确定性契约上做硬性拦截。组合待验与自然使用仍按上文的子任务及整题协议判断。[Post-SQLFix §4](https://arxiv.org/html/2610.41472v1#S4)
 
 ```sh
-python gate.py ROUND freeze PROFILE PARENT_CODE EVALUATOR DEV_SELECTION SEALED_IDS SCORE_REVIEW
+python gate.py ROUND freeze PROFILE PARENT_CODE EVALUATOR DEV_SELECTION SEALED_IDS SCORE_REVIEW --proposal PROPOSAL.json
 python gate.py ROUND check CANDIDATE_CODE
 python gate.py ROUND dispatch PASSING_ATTEMPT_NUMBER
 ```

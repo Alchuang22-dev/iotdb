@@ -1,0 +1,15 @@
+{
+  "base": "46455c2ede9bab98fe24c1fd4bed61a59a1cfb2f80d6568e91900df5573f3d04",
+  "profile": "table",
+  "production": "locate.change",
+  "selector": "segments/function/lag",
+  "trace": [
+    "489#fs-window-contract-sample-v1/new/seq43",
+    "489#fs-window-contract-recovery-v2/new/seq19"
+  ],
+  "action": "rename_function",
+  "value": "adjacent_change",
+  "existing": "Rank adjacent observed sample pairs by signed difference within the same entity.",
+  "gap": "lag does not name a ranked change; segments was also called as a standalone tool.",
+  "preserve": "Public tool and command hierarchy, native lag, hidden legacy spelling, rise/fall, rank and paging, candidate core sample endpoints."
+}

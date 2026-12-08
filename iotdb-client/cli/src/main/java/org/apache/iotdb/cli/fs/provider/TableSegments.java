@@ -67,9 +67,18 @@ final class TableSegments {
       throws SQLException {
     String fn = cmd.optionValue("--function", ""), form = cmd.optionValue("--form", "core");
     String field = cmd.optionValue("--field", "");
-    boolean variation = fn.equals("variation"),
-        low = form.equals("low_plateau"),
-        shape = low || form.equals("plateau");
+    boolean variation = fn.equals("variation");
+    int outwardSign =
+        switch (form) {
+          case "low_plateau" -> 1;
+          case "high_plateau" -> -1;
+          default -> 0;
+        };
+    boolean shape = outwardSign != 0 || form.equals("plateau");
+    String order = cmd.optionValue("--order", "desc");
+    if (cmd.hasOption("--order")
+        && (!(variation || fn.equals("session")) || !(order.equals("asc") || order.equals("desc"))))
+      throw invalid();
     if (schema.stream()
         .noneMatch(
             c ->
@@ -198,7 +207,7 @@ final class TableSegments {
               || raw == null
               || raw.equals("NaN")
               || raw.endsWith("Infinity")) {
-            collect(points, current, shape, low, hits);
+            collect(points, current, shape, outwardSign, hits);
             points.clear();
             current.clear();
             current.addAll(key);
@@ -208,9 +217,11 @@ final class TableSegments {
                 new Point(Long.parseLong(row.get("seg_t")), new BigDecimal(raw), row.get("seg_w")));
           return true;
         });
-    collect(points, current, shape, low, hits);
+    collect(points, current, shape, outwardSign, hits);
+    Comparator<BigInteger> durationOrder =
+        order.equals("asc") ? Comparator.naturalOrder() : Comparator.reverseOrder();
     hits.sort(
-        Comparator.comparing(Hit::duration, Comparator.reverseOrder())
+        Comparator.comparing(Hit::duration, durationOrder)
             .thenComparing(Hit::coreDuration, Comparator.reverseOrder())
             .thenComparingLong(Hit::start));
     List<SqlRow> rows = new ArrayList<>();
@@ -237,13 +248,14 @@ final class TableSegments {
   }
 
   private static void collect(
-      List<Point> p, List<String> tags, boolean shape, boolean low, List<Hit> out) {
+      List<Point> p, List<String> tags, boolean shape, int outwardSign, List<Hit> out) {
     Map<List<Long>, Hit> unique = new LinkedHashMap<>();
     for (int a = 0; a < p.size(); ) {
       int b = a;
       while (b + 1 < p.size() && Objects.equals(p.get(b + 1).window(), p.get(a).window())) b++;
-      if (!shape || (b - a >= 2 && (!low || below(p, a, b)))) {
-        int l = shape ? flank(p, a, -1, low) : a, r = shape ? flank(p, b, 1, low) : b;
+      if (!shape || (b - a >= 2 && (outwardSign == 0 || matchesBackground(p, a, b, outwardSign)))) {
+        int l = shape ? flank(p, a, -1, outwardSign) : a,
+            r = shape ? flank(p, b, 1, outwardSign) : b;
         Hit h =
             new Hit(
                 p.get(l).time(),
@@ -262,11 +274,11 @@ final class TableSegments {
     out.addAll(unique.values());
   }
 
-  private static boolean below(List<Point> p, int a, int b) {
+  private static boolean matchesBackground(List<Point> p, int a, int b, int outwardSign) {
     if (a == 0 || b + 1 == p.size()) return false;
     BigDecimal core = median(p, a, b + 1);
-    return median(p, Math.max(0, a - 5), a).compareTo(core) > 0
-        && median(p, b + 1, Math.min(p.size(), b + 6)).compareTo(core) > 0;
+    return median(p, Math.max(0, a - 5), a).compareTo(core) == outwardSign
+        && median(p, b + 1, Math.min(p.size(), b + 6)).compareTo(core) == outwardSign;
   }
 
   private static BigDecimal median(List<Point> p, int a, int end) {
@@ -276,8 +288,8 @@ final class TableSegments {
     return v.size() % 2 == 1 ? v.get(m) : v.get(m - 1).add(v.get(m)).divide(BigDecimal.valueOf(2));
   }
 
-  private static int flank(List<Point> p, int anchor, int step, boolean low) {
-    int i = anchor, dir = low ? 1 : 0;
+  private static int flank(List<Point> p, int anchor, int step, int dir) {
+    int i = anchor;
     while (i + step >= 0 && i + step < p.size()) {
       int sign = p.get(i + step).value().compareTo(p.get(i).value());
       if (sign == 0) return i == anchor ? i : i - step;

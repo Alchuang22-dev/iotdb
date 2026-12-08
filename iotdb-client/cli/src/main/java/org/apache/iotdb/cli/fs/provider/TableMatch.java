@@ -191,9 +191,11 @@ final class TableMatch {
         });
     data.clear();
     if (refs.isEmpty() || scope.getLimit() == 0) return new ArrayList<>();
-    long limit = scope.getLimit() < 0 ? 5 : scope.getLimit();
+    long limit = scope.getLimit();
     long keep =
-        scope.getOffset() > Long.MAX_VALUE - limit ? Long.MAX_VALUE : scope.getOffset() + limit;
+        limit < 0 || scope.getOffset() > Long.MAX_VALUE - limit
+            ? Long.MAX_VALUE
+            : scope.getOffset() + limit;
     PriorityQueue<Hit> best = new PriorityQueue<>(ORDER.reversed());
     class Search implements Visitor {
       List<String> current;

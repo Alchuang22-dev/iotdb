@@ -1,0 +1,15 @@
+{
+  "base": "d344924c5855997dfeb81e859f79a004d53e8c79622d379827a09a1d31639dca",
+  "profile": "table",
+  "production": "window.variation",
+  "selector": "stats/window/variation",
+  "trace": [
+    "438#fs-command-errors-pair-v1/new/seq26"
+  ],
+  "action": "extend_choice",
+  "field": "form",
+  "value": "high_plateau",
+  "existing": "low_plateau selects a lower core relative to both flanks; plateau accepts either flank direction.",
+  "gap": "The mirror of a low core cannot be selected.",
+  "preserve": "Default core, unfiltered plateau, low plateau and endpoint tie rules."
+}

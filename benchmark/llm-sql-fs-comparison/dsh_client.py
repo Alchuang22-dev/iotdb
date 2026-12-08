@@ -727,6 +727,7 @@ def controlled_baseline(
     shape_boundary=False,
     segment_functions=False,
     segment_routing=False,
+    unified_windows=True,
 ):
     """Return the final baseline patch and process environment for one trial."""
     if arm not in {"sql", "filesystem"}:
@@ -754,8 +755,8 @@ def controlled_baseline(
             and not structured_pages
         ):
             raise ValueError("core_expansion requires a boolean and structured pages")
-        if type(sampling_cadence) is not bool or (sampling_cadence and not rolling_windows):
-            raise ValueError("sampling_cadence requires rolling windows")
+        if type(sampling_cadence) is not bool or (sampling_cadence and not structured_pages):
+            raise ValueError("sampling_cadence requires structured pages")
         if type(rolling_windows) is not bool or (
             rolling_windows and not structured_pages
         ):
@@ -811,6 +812,9 @@ def controlled_baseline(
     if arm == "filesystem":
         if fs_session_entry not in {"help", "free"}:
             raise ValueError("fs_session_entry must be help or free")
+        if type(unified_windows) is not bool:
+            raise ValueError("unified_windows must be a boolean")
+        environment["EXP_FS_UNIFIED_WINDOWS"] = str(unified_windows).lower()
         environment["EXP_FS_SESSION_ENTRY"] = fs_session_entry
         environment["EXP_TASK_FS_PATH"] = filesystem_path
         environment["EXP_FS_STRUCTURED_PAGES"] = str(structured_pages).lower()

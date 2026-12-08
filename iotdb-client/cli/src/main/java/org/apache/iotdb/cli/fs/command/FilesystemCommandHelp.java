@@ -94,7 +94,7 @@ public final class FilesystemCommandHelp {
         "gaps /root/db/device --field value --windows 0:3599999,3600000:7199999 -f ndjson");
     add(
         "segments",
-        "segments path --function variation|session|lag|min_by|max_by|periodicity|match --field field [--ref-start ms --ref-end ms] [--direction rise|fall] [--form core|plateau|low_plateau] [--delta number | --gap-ms ms] [-n count] "
+        "segments path --function variation|session|lag|min_by|max_by|periodicity|match --field field [--ref-start ms --ref-end ms] [--direction rise|fall] [--form core|plateau|low_plateau|high_plateau] [--order asc|desc] [--delta number | --gap-ms ms] [-n count] "
             + TEMPORAL_READ,
         new String[] {
           FsTemporalMessages
@@ -118,10 +118,13 @@ public final class FilesystemCommandHelp {
         "boundary /db1/table1.csv --field temperature --core-start 1000 --core-end 2000 -f csv");
     add(
         "expand",
-        "expand path --field field --core-start ms --core-end ms [-n count] " + TEMPORAL_READ,
+        "expand path --field field --core-start ms --core-end ms [--reversal-policy stop|bridge_short] [--flat-endpoint include|exclude] [-n count] "
+            + TEMPORAL_READ,
         new String[] {
           FsTemporalMessages
-              .MESSAGE_EXTEND_AN_OBSERVED_CORE_ALONG_STRICTLY_MONOTONE_FLANKS_123C5036,
+              .MESSAGE_STOP_AT_THE_FIRST_REVERSAL_BY_DEFAULT_BRIDGE_SHORT_EXAMINES_UP_TO_512_SAMPLES_PER_SIDE_AND_REQUIRES_A_NEW_EXTREME_WITHIN_THREE_STEPS_WITH_DEPTH_AT_MOST_THE_MEDIAN_OF_UP_TO_FIVE_RECENT_ABSOLUTE_CHANGES_5A65378A,
+          FsTemporalMessages
+              .MESSAGE_AT_AN_EXTERIOR_TIE_INCLUDE_KEEPS_THE_REACHED_ENDPOINT_BY_DEFAULT_EXCLUDE_DROPS_IT_UNLESS_IT_BELONGS_TO_THE_CORE_2D95ABCC,
           FsTemporalMessages
               .MESSAGE_USE_THE_NET_CORE_DIRECTION_OR_INFER_EACH_FLANK_SEPARATELY_FOR_LEVEL_ENDPOINTS_REPORT_ORIGINAL_AND_EXPANDED_BOUNDS_COUNTS_AND_STOP_REASONS_PER_ENTITY_MISSING_CORE_ENDPOINTS_OR_NONFINITE_CORE_SAMPLES_YIELD_NO_ROW_A0F14601
         },

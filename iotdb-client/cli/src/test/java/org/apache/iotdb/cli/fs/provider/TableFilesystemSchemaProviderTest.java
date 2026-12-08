@@ -126,6 +126,34 @@ public class TableFilesystemSchemaProviderTest {
   }
 
   @Test
+  public void matchLimitControlsRankedPrefixWithoutAFiveRowCutoff() throws Exception {
+    List<SqlRow> samples = new java.util.ArrayList<>();
+    for (int i = 0; i <= 12; i++) {
+      samples.add(SqlRow.of("seg_t", Integer.toString(i), "seg_v", Integer.toString(i)));
+    }
+    List<SqlRow> reference = samples.subList(0, 2);
+    when(executor.query(org.mockito.ArgumentMatchers.anyString()))
+        .thenReturn(reference, samples, reference, samples, reference, samples);
+    String query =
+        "segments /db/t.csv --function match --field v --ref-start 0 --ref-end 1 --start 0 --end 12";
+    List<FsColumn> schema = List.of(new FsColumn("v", "FIELD", "DOUBLE"));
+    List<SqlRow> all =
+        TableSegments.read(executor, "db.t", schema, FilesystemCommandParser.parse(query));
+    assertEquals(12, all.size());
+    assertEquals("11", all.get(11).get("first_time"));
+    for (String paging : List.of(" -n 7", " -n 2 --offset 5")) {
+      List<SqlRow> retained =
+          TableSegments.read(
+              executor, "db.t", schema, FilesystemCommandParser.parse(query + paging));
+      // The provider retains offset + limit; the shell slices that prefix for display.
+      assertEquals(7, retained.size());
+      for (int i = 0; i < retained.size(); i++) {
+        assertEquals(all.get(i).get("first_time"), retained.get(i).get("first_time"));
+      }
+    }
+  }
+
+  @Test
   public void periodCandidatesRespectEntityCadenceAndRankTheFundamental() throws Exception {
     List<SqlRow> input = new java.util.ArrayList<>();
     for (String tag : List.of("a", "b", "flat", "gap", "missing")) {
@@ -230,6 +258,89 @@ public class TableFilesystemSchemaProviderTest {
       assertEquals("3", row.get("core_start"));
       assertEquals("5", row.get("core_end"));
       assertEquals("2", row.get("duration_ties"));
+    }
+  }
+
+  @Test
+  public void plateauPolarityMirrorsTheSignalAndPlainPlateauKeepsBoth() throws Exception {
+    List<FsColumn> schema = List.of(new FsColumn("v", "FIELD", "DOUBLE"));
+    // Only two interior cores have three samples. Exterior ties stop each flank.
+    int[] values = {8, 8, 5, 2, 2, 2, 4, 8, 8, 9, 13, 13, 13, 9, 8, 8};
+    for (int sign : List.of(1, -1)) {
+      List<SqlRow> points = new java.util.ArrayList<>();
+      for (int i = 0; i < values.length; i++) {
+        String v = Integer.toString(sign * values[i]);
+        points.add(SqlRow.of("seg_t", Integer.toString(i), "seg_v", v, "seg_w", v));
+      }
+      when(executor.query(org.mockito.ArgumentMatchers.anyString())).thenReturn(points);
+      for (String form : List.of("low_plateau", "high_plateau", "plateau")) {
+        List<SqlRow> rows =
+            TableSegments.read(
+                executor,
+                "db.t",
+                schema,
+                FilesystemCommandParser.parse(
+                    "segments /db/t.csv --function variation --field v --form " + form));
+        if (form.equals("plateau")) {
+          assertEquals(2, rows.size());
+        } else {
+          boolean firstCore = form.equals("low_plateau") == (sign == 1);
+          assertEquals(1, rows.size());
+          SqlRow row = rows.get(0);
+          assertEquals(firstCore ? "3" : "10", row.get("core_start"));
+          assertEquals(firstCore ? "5" : "12", row.get("core_end"));
+          assertEquals(firstCore ? "2" : "9", row.get("first_time"));
+          assertEquals(firstCore ? "6" : "13", row.get("last_time"));
+          assertEquals("5", row.get("sample_count"));
+        }
+      }
+    }
+  }
+
+  @Test
+  public void directionalPlateausRequireTwoStrictBackgroundComparisons() throws Exception {
+    // The first and last cores are at the scope edges. The middle core
+    // equals the median of its left neighborhood even though its right side is higher.
+    int[] values = {3, 3, 3, 2, 3, 3, 3, 4, 5, 5, 5};
+    List<SqlRow> points = new java.util.ArrayList<>();
+    for (int i = 0; i < values.length; i++) {
+      String value = Integer.toString(values[i]);
+      points.add(SqlRow.of("seg_t", Integer.toString(i), "seg_v", value, "seg_w", value));
+    }
+    when(executor.query(org.mockito.ArgumentMatchers.anyString())).thenReturn(points);
+    List<FsColumn> schema = List.of(new FsColumn("v", "FIELD", "DOUBLE"));
+    String query = "segments /db/t.csv --function variation --field v --form ";
+    for (String form : List.of("low_plateau", "high_plateau", "plateau")) {
+      List<SqlRow> rows =
+          TableSegments.read(executor, "db.t", schema, FilesystemCommandParser.parse(query + form));
+      assertEquals(form.equals("plateau") ? 3 : 0, rows.size());
+    }
+  }
+
+  @Test
+  public void segmentDurationOrderRanksGloballyAndPreservesTieOrder() throws Exception {
+    List<SqlRow> input = new java.util.ArrayList<>();
+    int[] times = {1, 11, 14, 16, 20, 22, 30};
+    String[] windows = {"a", "a", "b", "b", "c", "c", "d"};
+    for (int i = 0; i < times.length; i++) {
+      input.add(SqlRow.of("seg_t", Integer.toString(times[i]), "seg_v", "1", "seg_w", windows[i]));
+    }
+    when(executor.query(org.mockito.ArgumentMatchers.anyString())).thenReturn(input);
+    List<FsColumn> schema = List.of(new FsColumn("v", "FIELD", "DOUBLE"));
+    for (String fn : List.of("variation", "session --gap-ms 10")) {
+      String query = "segments /db/t.csv --field v --function " + fn;
+      for (String order : List.of("", " --order desc", " --order asc")) {
+        List<SqlRow> rows =
+            TableSegments.read(
+                executor, "db.t", schema, FilesystemCommandParser.parse(query + order));
+        boolean asc = order.endsWith("asc");
+        assertEquals(
+            asc ? List.of("30", "14", "20", "1") : List.of("1", "14", "20", "30"),
+            rows.stream().map(row -> row.get("first_time")).toList());
+        assertEquals(
+            List.of("1", "2", "2", "1"),
+            rows.stream().map(row -> row.get("duration_ties")).toList());
+      }
     }
   }
 

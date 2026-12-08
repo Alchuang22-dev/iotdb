@@ -1,0 +1,13 @@
+{
+  "base": "35cc1e435782814066f34032d21390220c9b40d49f6c44ae3771c9eb2f474fe5",
+  "profile": "table",
+  "production": "window.variation",
+  "selector": "stats/window/variation",
+  "trace": [
+    "438#fs-command-errors-pair-v1/new/seq26"
+  ],
+  "action": "bind_duration_order",
+  "existing": "Both variation and session rank complete intervals by duration, then core duration and start time.",
+  "gap": "order already offers asc/desc but duration ranking only implements desc.",
+  "preserve": "Default desc; longer core and earlier start still break ties in both directions. Rank before global top, offset and limit."
+}

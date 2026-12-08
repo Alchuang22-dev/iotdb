@@ -49,4 +49,8 @@ public final class FsTemporalMessages {
   public static final String MESSAGE_LAG_RANKS_OBSERVED_ADJACENT_RISES_OR_FALLS_BY_SIGNED_CHANGE_MIN_BY_AND_MAX_BY_LOCATE_AN_OBSERVED_EXTREMUM_PER_ENTITY_F88F5D23 = "LAG 按有符号变化量排列相邻的上升或下降样本对。MIN_BY 和 MAX_BY 返回每个实体的一个观测极值时刻。";
   public static final String MESSAGE_RANK_POSITIVE_AUTOCORRELATION_PEAKS_IN_SAMPLE_UNITS_FOR_REGULARLY_SPACED_FINITE_OBSERVATIONS_E457E225 = "对等间隔有限观测的正自相关峰按得分排序，以采样点数表示周期。";
   public static final String MESSAGE_MATCH_A_REFERENCE_INTERVAL_TO_REGULAR_WINDOWS_IN_THE_SAME_FIELD_AND_ENTITY_BY_NORMALIZED_SAMPLE_SHAPE_5107F38E = "按归一化样本形状，在同一字段和实体中查找与参考区间匹配的等间隔窗口。";
+  public static final String EXCEPTION_FLAT_ENDPOINT_MUST_BE_INCLUDE_OR_EXCLUDE_0AE45BE1 = "--flat-endpoint 必须为 include 或 exclude。";
+  public static final String EXCEPTION_REVERSAL_POLICY_MUST_BE_STOP_OR_BRIDGE_SHORT_A50755A4 = "--reversal-policy 必须为 stop 或 bridge_short。";
+  public static final String MESSAGE_STOP_AT_THE_FIRST_REVERSAL_BY_DEFAULT_BRIDGE_SHORT_EXAMINES_UP_TO_512_SAMPLES_PER_SIDE_AND_REQUIRES_A_NEW_EXTREME_WITHIN_THREE_STEPS_WITH_DEPTH_AT_MOST_THE_MEDIAN_OF_UP_TO_FIVE_RECENT_ABSOLUTE_CHANGES_5A65378A = "默认遇反转即停止。bridge_short 每侧最多检查 512 个样本，须在三步内达到新极值，且回撤深度不超过最近最多五步绝对变化量的中位数。";
+  public static final String MESSAGE_AT_AN_EXTERIOR_TIE_INCLUDE_KEEPS_THE_REACHED_ENDPOINT_BY_DEFAULT_EXCLUDE_DROPS_IT_UNLESS_IT_BELONGS_TO_THE_CORE_2D95ABCC = "遇外侧等值时默认 include 保留已达端点。exclude 去掉该端点，但始终保留核心。";
 }

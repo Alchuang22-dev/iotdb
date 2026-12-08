@@ -822,6 +822,7 @@ public class FilesystemCommandParser {
                   "--ref-start",
                   "--ref-end",
                   "--function",
+                  "--order",
                   "--direction",
                   "--form",
                   "--delta",
@@ -848,6 +849,8 @@ public class FilesystemCommandParser {
           return "--field".equals(flag)
               || (("boundary".equals(command) || "expand".equals(command))
                   && ("--core-start".equals(flag) || "--core-end".equals(flag)))
+              || ("expand".equals(command)
+                  && ("--flat-endpoint".equals(flag) || "--reversal-policy".equals(flag)))
               || ("rolling".equals(command)
                   && java.util.Arrays.asList(
                           "--width-ms", "--cadence-ms", "--stride", "--metric", "--order", "--top")

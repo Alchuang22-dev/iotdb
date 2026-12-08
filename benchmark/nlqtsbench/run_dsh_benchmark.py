@@ -140,7 +140,7 @@ are invalid. {sql_capabilities}
         )
     if fs_output_mode == "raw":
         output_instructions = """This is the typed-interface/raw-output ablation. Data reads return raw CSV. For cat/head, use an explicit limit and paginate by increasing offset by the number of returned data rows while keeping all filters unchanged. DSH may spill oversized raw results."""
-    elif fs_output_mode in {"compact", "runs", "rolling", "cadence"} or (
+    elif fs_output_mode in {"compact", "runs", "rolling", "cadence", "windows"} or (
         fs_output_mode == "filtered-stats" and task["subtask"] == "Temporal Localization"
     ):
         output_instructions = """Data reads return compact structured pages: time and numeric measurement cells use JSON numbers, TAG cells remain strings, and null uses JSON null. Continue with offset=next_offset and unchanged filters until next_offset is null."""
@@ -153,7 +153,7 @@ are invalid. {sql_capabilities}
         output_instructions = """Data reads return structured pages whose CSV cells are JSON strings; continue with offset=next_offset and unchanged filters until next_offset is null."""
     stats_limit = (
         ""
-        if fs_output_mode in {"filtered-stats", "runs", "rolling", "cadence"}
+        if fs_output_mode in {"filtered-stats", "runs", "rolling", "cadence", "windows"}
         else " stats and count operate on the whole object and do not accept time bounds."
     )
     return (
@@ -440,10 +440,12 @@ def main(argv=None):
             "runs",
             "rolling",
             "cadence",
+            "windows",
         ),
         default="page",
-        help="filesystem output ablation; compact uses typed JSON page cells",
+        help="filesystem output ablation; windows uses the unified stats window contract",
     )
+    parser.add_argument("--fs-cli", type=Path, help="FS CLI wrapper for the selected backend capabilities")
     parser.add_argument("--fs-session-entry", choices=("help", "free"), default="help")
     parser.add_argument("--timeout", type=float, default=120)
     args = parser.parse_args(argv)
@@ -522,15 +524,18 @@ def main(argv=None):
                 record["database"],
                 trial_dir,
                 args.dsh,
+                iotdb_cli=args.fs_cli.resolve() if arm == "filesystem" and args.fs_cli else None,
                 filesystem_path=f"/{record['database']}/raw_data.csv",
                 structured_pages=args.fs_output_mode != "raw",
                 compact_pages=args.fs_output_mode
-                in {"compact", "filtered-stats", "runs", "rolling", "cadence"},
+                in {"compact", "filtered-stats", "runs", "rolling", "cadence", "windows"},
                 filtered_stats=args.fs_output_mode
-                in {"filtered-stats", "runs", "rolling", "cadence"},
-                predicate_runs=args.fs_output_mode in {"runs", "rolling", "cadence"},
-                rolling_windows=args.fs_output_mode in {"rolling", "cadence"},
-                sampling_cadence=args.fs_output_mode == "cadence",
+                in {"filtered-stats", "runs", "rolling", "cadence", "windows"},
+                predicate_runs=args.fs_output_mode in {"runs", "rolling", "cadence", "windows"},
+                rolling_windows=args.fs_output_mode in {"rolling", "cadence", "windows"},
+                sampling_cadence=args.fs_output_mode in {"cadence", "windows"},
+                segment_functions=args.fs_output_mode == "windows",
+                unified_windows=args.fs_output_mode == "windows",
                 fs_session_entry=args.fs_session_entry,
             )
             expected_tool = "iotdb_sql" if arm == "sql" else "iotdb_fs"

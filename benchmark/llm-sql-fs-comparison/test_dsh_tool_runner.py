@@ -32,6 +32,7 @@ from dsh_tool_runner import (
     _structured_page,
     _stats_windows_page,
     execute_request,
+    dispatch_request,
 )
 
 
@@ -69,6 +70,190 @@ class ControlledToolRunnerTest(unittest.TestCase):
                 parameters=command,
             )
         return request
+
+    def test_fs_error_receipts_at_contract_boundary(self):
+        base = dict(command="stats", windows=[[0, 1]])
+        for args, kind, part in [
+            (dict(base, startMs=0), "parameter_conflict", "Remove startMs"),
+            (dict(base, aggregates=[]), "invalid_parameter", "is empty"),
+            (dict(base, aggregates=["min", "min"]), "invalid_parameter", "aggregates[1] repeats 'min'"),
+            (dict(base, aggregates=[{}]), "invalid_parameter", "aggregates[0]"),
+            (dict(base, aggregates=["var_samp"]), "unsupported_parameter", "explicit.aggregates unsupported: var_samp"),
+            (dict(base, window="explicit", aggregates=["range"]), "unsupported_parameter", "explicit.aggregates unsupported: range"),
+            (dict(command="stats", window="fixed", startMs=0, endMs=1), "missing_parameter", "widthMs"),
+            (dict(command="cat", startMs=2, endMs=1), "parameter_conflict", "startMs"),
+        ]:
+            with self.subTest(args=args):
+                req = dict(self.request("filesystem", args), filteredStats=True, unifiedWindows=True)
+                result = dispatch_request(req)
+                self.assertEqual((result["stage"], result["errorKind"]), ("fs_contract", kind))
+                self.assertIn(part, result["message"])
+                self.assertFalse((self.root / "artifacts").exists())
+
+    def test_fs_errors_from_cli_and_decode_keep_their_origin(self):
+        cases = [
+            ("print('Msg: java.sql.SQLException: invalid query')", "sql_error", "backend", "invalid query"),
+            ("sys.exit('Connection refused')", "connection_error", "backend", "Connection refused"),
+            ("sys.exit('Invalid regular expression: [')", "invalid_parameter", "native_fs", "regexp"),
+            ("sys.exit('Unknown FIELD column: bogus')", "resource_not_found", "native_fs", "bogus"),
+            ("sys.exit('unclassified diagnostic')", "cli_error", "cli", "unclassified diagnostic"),
+            ("sys.exit(1)", "cli_error", "cli", "status 1"),
+            ("print('time,value'); print('0,1,2')", "result_format_error", "result_decode", "CSV row"),
+        ]
+        for i, (script, kind, stage, message) in enumerate(cases):
+            with self.subTest(script=script):
+                self.cli.write_text(f"#!{sys.executable}\nimport sys\n{script}\n")
+                result = dispatch_request(self.request("filesystem", {"command": "cat"}, str(i)))
+                self.assertEqual((result["errorKind"], result["stage"]), (kind, stage))
+                self.assertIn(message, result["message"])
+                metadata = json.loads((Path(result["artifactDirectory"]) / "metadata.json").read_text())
+                self.assertEqual((metadata["errorKind"], metadata["stage"]), (kind, stage))
+        self.cli.write_text(f"#!{sys.executable}\nprint('Error,value'); print('0,1')\n")
+        result = dispatch_request(self.request("filesystem", {"command": "cat"}, "csv"))
+        self.assertTrue(result["ok"])
+        req = self.request("filesystem", {"command": "cat"}, "missing-cli")
+        result = dispatch_request(dict(req, executable=str(self.root / "missing-cli")))
+        self.assertEqual((result["errorKind"], result["stage"]), ("infrastructure_error", "runner"))
+
+    def test_fixed_window_ranking_precedes_paging_with_exact_ties_and_nulls(self):
+        self.cli.write_text(
+            f"#!{sys.executable}\nimport sys\n"
+            "assert '--windows 0:1,2:3,4:5,6:6' in sys.argv[-1]\n"
+            "print('window_index,window_start,window_end,field,max,max_at')\n"
+            "print('1,2,3,x,9007199254740993,3')\n"
+            "print('3,6,6,x,9007199254740992,6')\n"
+            "print('2,4,5,x,9007199254740993,4')\n"
+            "print(r'0,0,1,x,\\N,\\N')\n"
+        )
+        args = dict(command="stats", window="fixed", startMs="1970-01-01T00:00:00Z", endMs=6,
+                    measurement="x", widthMs=2, aggregates=["max_at", "max"],
+                    sortBy="max", order="desc", top=2, limit=1)
+        request = dict(self.request("filesystem", args), filteredStats=True, unifiedWindows=True)
+        pages = [execute_request(dict(request, parameters=dict(args, offset=i), callId=str(i)))["page"]
+                 for i in range(3)]
+        self.assertEqual([p["next_offset"] for p in pages], [1, None, None])
+        self.assertEqual([p["rows"][0][0] for p in pages[:2]], [1, 2])
+        self.assertEqual(pages[0]["rows"][0][-1], "1970-01-01T00:00:00.003Z")
+        self.assertEqual(pages[2]["empty_reason"], "offset_past_end")
+        unranked = dict(args, top=4, offset=3)
+        self.assertEqual(execute_request(dict(request, parameters=unranked, callId="null"))["page"]["rows"][0][0], 0)
+
+    def test_ranked_segments_cap_the_whole_result_before_pagination(self):
+        self.cli.write_text(
+            f"#!{sys.executable}\nimport sys, shlex\n"
+            "args = shlex.split(sys.argv[-1])\n"
+            "limit = int(args[args.index('--limit') + 1])\n"
+            "offset = int(args[args.index('--offset') + 1]) if '--offset' in args else 0\n"
+            "print('first_time,last_time,duration_ms,sample_count')\n"
+            "for i in list(range(6))[offset:offset+limit]: print(f'{i},{i+10},10,3')\n"
+        )
+        for mode, options in [("variation", {"delta": 1}), ("session", {"gapMs": 10}),
+                              ("condition", {"op": "ge", "threshold": "0"})]:
+            args = dict(command="stats", measurement="x", window=mode, top=3, limit=2, **options)
+            req = dict(self.request("filesystem", args), segmentFunctions=True,
+                       predicateRuns=True, unifiedWindows=True)
+            for offset, count, next_offset in [(0, 2, 2), (2, 1, None), (3, 0, None), (4, 0, None)]:
+                page = execute_request(dict(req, parameters=dict(args, offset=offset),
+                                             callId=f"{mode}-{offset}"))["page"]
+                self.assertEqual(page["returned_rows"], count)
+                self.assertEqual(page["next_offset"], next_offset)
+                if not offset:
+                    self.assertIn("top=3", page["ranking"])
+                elif not count:
+                    self.assertEqual(page["empty_reason"], "offset_past_end")
+
+    def test_shortest_duration_is_ranked_before_top_and_paging(self):
+        self.cli.write_text(
+            f"#!{sys.executable}\nimport sys, shlex\n"
+            "p = shlex.split(sys.argv[-1]); assert p[p.index('--order')+1] == 'asc'\n"
+            "if 'variation' in p: assert p[p.index('--form')+1] == 'high_plateau'\n"
+            "n = int(p[p.index('--limit')+1]); offset = int(p[p.index('--offset')+1]) if '--offset' in p else 0\n"
+            "print('first_time,last_time,duration_ms,duration_ties')\n"
+            "for t,d in [(30,0),(14,2),(20,2),(1,10)][offset:offset+n]: print(f'{t},{t+d},{d},{2 if d==2 else 1}')\n"
+        )
+        for kind, fields in [("variation", {"form":"high_plateau"}), ("session", {"gapMs":10})]:
+            for offset in range(3):
+                args = dict(command="stats", window=kind, measurement="x", order="asc",
+                            limit=1, top=2, offset=offset, **fields)
+                req = dict(self.request("filesystem", args, f"{kind}-{offset}"),
+                           unifiedWindows=True, segmentFunctions=True)
+                page = execute_request(req)["page"]
+                self.assertEqual(page["next_offset"], 1 if offset == 0 else None)
+                self.assertEqual([row[page["columns"].index("duration_ms")] for row in page["rows"]],
+                                 [["0"], ["2"], []][offset])
+                if offset == 0:
+                    self.assertIn("duration ascending", page["ranking"])
+                    self.assertIn("global top=2", page["ranking"])
+
+    def test_explicit_aggregate_error_identifies_only_unsupported_names(self):
+        args = dict(command="stats", window="explicit", windows=[[0, 1]],
+                    measurement="x", aggregates=["count", "var_samp", "sample_count", "var_samp"])
+        req = dict(self.request("filesystem", args), filteredStats=True, unifiedWindows=True)
+        with self.assertRaises(ValueError) as error:
+            execute_request(req)
+        self.assertEqual(str(error.exception),
+                         "explicit.aggregates unsupported: var_samp, sample_count. Available: "
+                         "avg, count, first, last, max, max_at, median, min, min_at, sum")
+        alias = {k: v for k, v in args.items() if k != "window"}
+        with self.assertRaises(ValueError) as legacy_spelling:
+            execute_request(dict(req, parameters=alias))
+        self.assertEqual(str(legacy_spelling.exception), str(error.exception))
+        fixed = dict(args, window="fixed", startMs=0, endMs=1, widthMs=2)
+        del fixed["windows"]
+        with self.assertRaisesRegex(ValueError, "fixed.aggregates unsupported: var_samp, sample_count"):
+            execute_request(dict(req, parameters=fixed))
+
+    def test_window_errors_use_the_selected_public_mode(self):
+        for args, expected in [
+            (dict(window="sliding", gapMs=5), "sliding does not accept gapMs"),
+            (dict(window="session", form="core"), "session does not accept form"),
+            (dict(window="explicit", windows=[[0, 5]], endMs=5), "explicit does not accept endMs"),
+            (dict(window="sliding", widthMs=5, aggregates=["avg"]), "sliding missing cadenceMs"),
+            (dict(window="condition", op="gt", threshold="0", sortBy="duration_ms"),
+             "condition.sortBy='duration_ms' is unsupported. Available: first_time asc/desc"),
+            (dict(window="fixed", startMs=0, endMs=9, widthMs=5, aggregates=["var_samp"]),
+             "sliding takes one aggregate and requires measurement, widthMs and cadenceMs"),
+        ]:
+            with self.subTest(args=args):
+                req = self.request("filesystem", dict(command="stats", measurement="x", **args))
+                with self.assertRaises(ValueError) as error:
+                    execute_request(dict(req, filteredStats=True, rollingWindows=True,
+                                         predicateRuns=True, segmentFunctions=True, unifiedWindows=True))
+                self.assertIn(expected, str(error.exception))
+
+    def test_segment_metric_error_returns_an_endpoint_discovery_request(self):
+        args = dict(command="stats", measurement="x", window="variation", delta=0.1,
+                    startMs=0, endMs=100, top=2, aggregates=["sample_count", "min", "last"])
+        req = dict(self.request("filesystem", args), filteredStats=True,
+                   segmentFunctions=True, unifiedWindows=True)
+        with self.assertRaisesRegex(ValueError, r"variation.aggregates unsupported: min, last") as error:
+            execute_request(req)
+        message = str(error.exception)
+        retry, _ = json.JSONDecoder().raw_decode(message.split("retry=", 1)[1])
+        self.assertEqual(retry, dict(args, aggregates=["sample_count"]))
+        self.assertIn("window=explicit", message)
+        self.cli.write_text(f"#!{sys.executable}\nprint('first_time,last_time,sample_count')\nprint('0,10,2')\n")
+        page = execute_request(dict(req, parameters=retry))["page"]
+        self.assertIn("sample_count", page["columns"])
+        self.assertNotIn("last", page["columns"])
+
+    def test_window_kinds_reject_conflicts_and_respect_native_capabilities(self):
+        for args in [
+            dict(window="fixed", startMs=0, endMs=256, widthMs=1),
+            dict(window="fixed", startMs=0, endMs=2, widthMs=1, windows=[[0, 1]]),
+            dict(window="explicit", windows=[[0, 1]], top=1),
+            dict(window="explicit", windows=[[0, 1]], order="desc"),
+            dict(window="sliding", aggregates=["avg", "range"]),
+            dict(window="sliding", widthMs=10, cadenceMs=1, aggregates=["avg"]),
+            dict(window="condition", op="gt", threshold="0"),
+            dict(window="session", gapMs=10, aggregates=["sum"]),
+            dict(window="variation", function="match"),
+        ]:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                req = self.request("filesystem", dict(command="stats", measurement="x", **args))
+                execute_request(dict(req, filteredStats=True, unifiedWindows=True))
+        with self.assertRaisesRegex(ValueError, "disabled"):
+            execute_request(self.request("filesystem", dict(command="stats", window="fixed")))
 
     def test_periodicity_pages_keep_sample_units_and_support_empty_results(self):
         columns = "tag.site,period_samples,correlation,score,pair_count,sample_count"
@@ -134,6 +319,13 @@ class ControlledToolRunnerTest(unittest.TestCase):
         self.assertEqual(row["signed_change"], "-3")
         self.assertEqual(row["last_sample_utc"], "1970-01-01T00:00:02Z")
         self.assertEqual(page["next_offset"], 1)
+
+        renamed = _structured_page(
+            {"command": "segments", "function": "adjacent_change", "direction": "fall"},
+            self.root, compact=True, fixed_path="/d/t.csv",
+        )
+        self.assertEqual(renamed.pop("query"), page.pop("query").replace('"lag"', '"adjacent_change"'))
+        self.assertEqual(renamed, page)
 
     def test_sql_command_is_one_argument_and_model_secrets_are_not_inherited(self):
         command = "SELECT '$(not_a_shell)' FROM task_database.telemetry"
@@ -303,6 +495,29 @@ class ControlledToolRunnerTest(unittest.TestCase):
         metadata = json.loads((artifact / "metadata.json").read_text(encoding="utf-8"))
         self.assertFalse(metadata["cliStarted"])
 
+    def test_match_uses_segment_page_size_and_resumes_past_five(self):
+        self.cli.write_text(
+            f"#!{sys.executable}\nimport sys, shlex\n"
+            "p = shlex.split(sys.argv[-1])\n"
+            "limit = int(p[p.index('--limit')+1]); offset = int(p[p.index('--offset')+1]) if '--offset' in p else 0\n"
+            "print('first_time,last_time,distance')\n"
+            "for i in list(range(12))[offset:offset+limit]: print(f'{i},{i+1},0')\n"
+        )
+        scope = dict(command="segments", function="match", measurement="v", refStartMs=0,
+                     refEndMs=1, startMs=2, endMs=99)
+        def page(**opts):
+            request = self.request("filesystem", dict(scope, **opts), f"match-{opts}")
+            return execute_request(dict(request, segmentFunctions=True))["page"]
+        first = page()
+        self.assertEqual(first["returned_rows"], 1)
+        self.assertEqual(first["next_offset"], 1)
+        rest = page(limit=11, offset=first["next_offset"])
+        all_rows = page(limit=12)["rows"]
+        self.assertEqual(first["rows"] + rest["rows"], all_rows)
+        self.assertEqual(page(limit=5)["rows"], all_rows[:5])
+        self.assertIsNone(rest["next_offset"])
+        self.assertEqual(page(offset=12)["rows"], [])
+
     def test_cadence_pages_are_scoped_and_opt_in(self):
         params = dict(
             command="cadence",
@@ -328,6 +543,16 @@ class ControlledToolRunnerTest(unittest.TestCase):
         page = execute_request(request)["page"]
         self.assertEqual(page["next_offset"], 1)
         self.assertEqual(page["rows"], [["a", "0", "90", "10", "10", "10", "10", "10"]])
+
+        # The time-axis summary remains available without enabling sliding windows.
+        current = dict(request, rollingWindows=False, callId="timeline",
+                       parameters=dict(params, command="stats", timeline="cadence"))
+        self.assertEqual(execute_request(current)["page"], page)
+        for extra in (dict(cadenceMs=10), dict(window="sliding"), dict(aggregates=["avg"])):
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, next(iter(extra))):
+                execute_request(dict(current, parameters=dict(current["parameters"], **extra)))
+        with self.assertRaisesRegex(ValueError, "samplingCadence"):
+            execute_request(dict(current, samplingCadence=False))
 
     def test_cadence_preserves_the_old_empty_page_and_only_diagnoses_first_page(self):
         self.cli.write_text(
@@ -608,6 +833,30 @@ class ControlledToolRunnerTest(unittest.TestCase):
         ]:
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 execute_request(dict(request, parameters=dict(params, **changes)))
+
+    def test_unified_core_policy_execution_and_receipt(self):
+        args = dict(command="expand", measurement="x", coreStartMs=1, coreEndMs=2)
+        request = dict(self.request("filesystem", args), unifiedWindows=True, coreExpansion=True,
+                       progressiveExpansion=True, shapeBoundary=True)
+        help_text = execute_request(dict(request, parameters={"command": "help"}))["stdout"]
+        self.assertIn("reversalPolicy=stop", help_text)
+        self.assertNotIn("- boundary:", help_text)
+        self.cli.write_text(
+            f"#!{sys.executable}\nimport sys\n"
+            "assert '--flat-endpoint exclude' in sys.argv[-1] and '--reversal-policy bridge_short' in sys.argv[-1]\n"
+            "print('first_time,last_time,right_bridges')\nprint('0,3,1')\n"
+        )
+        selected = dict(args, reversalPolicy="bridge_short", flatEndpoint="exclude")
+        page = execute_request(dict(request, callId="mixed", parameters=selected))["page"]
+        self.assertEqual(page["columns"], ["first_sample_utc", "last_sample_utc"])
+        self.assertIn("bridge_short", page["boundary_rule"])
+        self.assertIn("exclude", page["boundary_rule"])
+        with self.assertRaisesRegex(ValueError, "reversalPolicy"):
+            execute_request(dict(request, shapeBoundary=False, parameters=selected))
+        with self.assertRaisesRegex(ValueError, "flatEndpoint"):
+            execute_request(dict(request, parameters=dict(args, flatEndpoint="all")))
+        with self.assertRaisesRegex(ValueError, "flatEndpoint"):
+            execute_request(dict(request, parameters=dict(command="cat", flatEndpoint="include")))
 
     def test_expand_empty_core_distinguishes_first_page_from_end_of_pagination(self):
         params = dict(command="expand", measurement="x", coreStartMs=1, coreEndMs=1)

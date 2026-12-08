@@ -101,6 +101,22 @@ class CommandValidationTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build(fn, **kw)
 
+    def test_adjacent_change_uses_the_existing_signed_pair_operator(self):
+        params = dict(command="segments", measurement="v", direction="fall", offset=2)
+
+        def build(name, unified=True, **edits):
+            return build_typed_filesystem_command(
+                dict(params, function=name, **edits), PATH, DATABASE,
+                segment_functions=True, core_policies=unified,
+            )
+
+        for direction in ("rise", "fall"):
+            self.assertEqual(build("adjacent_change", direction=direction), build("lag", direction=direction))
+        with self.assertRaisesRegex(ValueError, "adjacent_change"):
+            build("adjacent_change", unified=False)
+        with self.assertRaisesRegex(ValueError, "adjacent_change requires direction"):
+            build("adjacent_change", direction="absolute")
+
     def test_segment_functions_are_typed_and_opt_in(self):
         path = "/db/observations.csv"
 

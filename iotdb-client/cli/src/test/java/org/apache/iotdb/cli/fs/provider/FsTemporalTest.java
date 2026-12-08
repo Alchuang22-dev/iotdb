@@ -128,6 +128,47 @@ public class FsTemporalTest {
   }
 
   @Test
+  public void composesReversalAndFlatEndpointRulesAroundOneCore() throws Exception {
+    List<SqlRow> rows = new ArrayList<>();
+    String[] values = {"6", "6", "4", "2", "2", "4", "6", "5.5", "8", "8"};
+    for (int i = 0; i < values.length; i++) {
+      rows.add(SqlRow.of("time", Integer.toString(i), "site", "a", "x", values[i]));
+    }
+    String core = "--core-start 3 --core-end 4";
+    String[][] cases = {
+      {"stop", "include", "1", "6", "6"},
+      {"stop", "exclude", "2", "6", "5"},
+      {"bridge_short", "include", "1", "8", "8"},
+      {"bridge_short", "exclude", "2", "7", "6"}
+    };
+    for (String[] c : cases) {
+      SqlRow row =
+          expand(rows, core + " --reversal-policy " + c[0] + " --flat-endpoint " + c[1]).get(0);
+      assertEquals(c[2], row.get("first_time"));
+      assertEquals(c[3], row.get("last_time"));
+      assertEquals(c[4], row.get("sample_count"));
+    }
+    for (String policy : new String[] {"stop", "bridge_short"}) {
+      SqlRow row =
+          expand(
+                  rows,
+                  "--core-start 3 --core-end 3 --start 3 --reversal-policy "
+                      + policy
+                      + " --flat-endpoint exclude")
+              .get(0);
+      assertEquals("3", row.get("last_time"));
+      row =
+          expand(
+                  rows,
+                  "--core-start 2 --core-end 2 --start 2 --end 4 --reversal-policy "
+                      + policy
+                      + " --flat-endpoint exclude")
+              .get(0);
+      assertEquals("2", row.get("last_time"));
+    }
+  }
+
+  @Test
   public void respectsScopeMissingSamplesAndTheFlankBudget() throws Exception {
     List<SqlRow> rows = new ArrayList<>();
     for (int t = 0; t <= 1030; t++)

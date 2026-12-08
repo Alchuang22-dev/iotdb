@@ -1,0 +1,471 @@
+{
+  "grammar": "history/pre-cadence.json",
+  "base": "9269a1d9e016e228a796db55b9887fd2406d3879f3ed7fd721d1cfb7a965eff1",
+  "scope": "local full-feature dsh Table and Tree; review only",
+  "priority": {
+    "1": "优先进入设计复核",
+    "2": "需要契约或对照补证",
+    "3": "保留当前语义，明确名称或单位"
+  },
+  "sources": {
+    "tool": {
+      "path": "benchmark/llm-sql-fs-comparison/tool_adapter.py",
+      "sha256": "0067b3b8d1adb0189ec45a63dcc27ddb2b8971799f552bf7784d0a29f31d8ad6"
+    },
+    "page": {
+      "path": "benchmark/llm-sql-fs-comparison/dsh_tool_runner.py",
+      "sha256": "6e5641e2973ae74820a9315357d08006c4573d9629db8b7acadcc843610c4f6e"
+    },
+    "plugin": {
+      "path": "benchmark/llm-sql-fs-comparison/dsh-controlled-tool/index.js",
+      "sha256": "96d2bd947da07a17f1571e0968018150bee1ece1bad862d1027361f804c03071"
+    },
+    "tree": {
+      "path": "benchmark/tqtsbench/fs_tool_runner.py",
+      "sha256": "a47785b5e3f6ae1251aeafe18f35344204a6b4be75f163049f79a9e39d3e0452"
+    },
+    "temporal": {
+      "path": "iotdb-client/cli/src/main/java/org/apache/iotdb/cli/fs/provider/FsTemporal.java",
+      "sha256": "898730f547c29f9d5cf4a09bd6cb6724831ecb1ef11447f36677c6f16bff5851"
+    },
+    "match": {
+      "path": "iotdb-client/cli/src/main/java/org/apache/iotdb/cli/fs/provider/TableMatch.java",
+      "sha256": "17f906303f6165dbe12cb5fdc79167f4e0ab10fbc6b82c5b14e58cc506d1ea1b"
+    },
+    "segments": {
+      "path": "iotdb-client/cli/src/main/java/org/apache/iotdb/cli/fs/provider/TableSegments.java",
+      "sha256": "9249ad880638d537fac2d4d0ed5f323c47819271b51c6e79cbed1b4db12dc5b4"
+    },
+    "period": {
+      "path": "iotdb-client/cli/src/main/java/org/apache/iotdb/cli/fs/provider/TablePeriodicity.java",
+      "sha256": "f4768f68535ba75f399b85b6f61352bbf169911847925a19f3e3f6ed42605538"
+    },
+    "anchors": {
+      "path": "iotdb-client/cli/src/main/java/org/apache/iotdb/cli/fs/provider/TableAnchors.java",
+      "sha256": "c9cb208fc0530e75c703b26e69b8cde074d2f200f86c83891349a50dc5134a40"
+    },
+    "stats": {
+      "path": "iotdb-client/cli/src/main/java/org/apache/iotdb/cli/fs/provider/FsStatistics.java",
+      "sha256": "f333ff4f3ec6dc4787caa6303ef95588c8ac9e6c9c8b4952a0dd4730a4c94e7b"
+    },
+    "shell": {
+      "path": "iotdb-client/cli/src/main/java/org/apache/iotdb/cli/fs/FilesystemShell.java",
+      "sha256": "70656aeb0bdf30908d90f507ea1ed8dd884459c3ff2954cda07d47688ecbb321"
+    },
+    "flank": {
+      "path": "iotdb-client/cli/src/main/java/org/apache/iotdb/cli/fs/provider/ShapeBoundary.java",
+      "sha256": "3ada8ce9c23540f0292ebdf24fde75569600a6732442dc9e82ec4dec1903e44f"
+    },
+    "rollopt": {
+      "path": "iotdb-client/cli/src/main/java/org/apache/iotdb/cli/fs/command/RollingOptions.java",
+      "sha256": "09d92dd40a32f82cd0deb072e3e41002d147b360da8dd3d3a7590bdb8b7a13cd"
+    },
+    "rolling": {
+      "path": "iotdb-client/cli/src/main/java/org/apache/iotdb/cli/fs/provider/RollingWindow.java",
+      "sha256": "5f38b236f25af6624025231a949e5768f6ceb469bdca8064a8c1a08cecb90623"
+    },
+    "8trace": {
+      "path": "benchmark/result/fs-command-errors-complete8-audit-v1/REPORT.md",
+      "sha256": "8fcab305d6e6da8d8d8975f7a6afd36d2bd14af22c381cc1d4e6aeb5c656120b"
+    },
+    "windowtrace": {
+      "path": "benchmark/result/fs-window-contract-sample-v1/REPORT.md",
+      "sha256": "1beba5c79325ce764ef724e893082a1011150b1b716bc1034c85333ad45c6cac"
+    },
+    "predtrace": {
+      "path": "benchmark/result/tqts-cat-numeric-repeat3-20261206/README.md",
+      "sha256": "610a323c51ce07ac44f93217a863f1ae5a96eb5126ada8719cc019f6cabc133f"
+    },
+    "matchdev": {
+      "server": "zzy@101.6.42.165",
+      "path": "/data/zzy/iotdb-fs-exp/results/nlqts-fs-subsequence-match-dev-v1/REPORT.md",
+      "scope": "8 道优化开发题；读取已有报告"
+    },
+    "perioddev": {
+      "server": "zzy@101.6.42.165",
+      "path": "/data/zzy/iotdb-fs-exp/results/nlqts-fs-period-fit-dev-v1/REPORT.md",
+      "scope": "历史拟合开发版及冻结自相关对照"
+    }
+  },
+  "findings": [
+    {
+      "id": "cadence",
+      "priority": 1,
+      "categories": [
+        "redundant",
+        "preset"
+      ],
+      "targets": [
+        "table:cadence",
+        "table:stats",
+        "table:stats/window/sliding",
+        "tree:gaps"
+      ],
+      "observed": "cadence 在每个实体和给定范围内汇总时间戳数、有限值数、首末时刻及相邻间隔的最小/最大值。至少三条且全部等距才返回 cadence_ms；当前受控配置要求同时开启 rollingWindows。meta 的 Table 路径读取表属性，Tree gaps 按后一个样本落窗并可见窗外前驱。",
+      "disposition": "优先把样本间隔作为 stats 的时间轴统计选项，保留原生实现与旧调用；cadenceMs 继续表示调用者给滑窗的输入假设。",
+      "acceptance": "比较多实体、两个样本、三点等距、缺值、不等距、范围外前驱，以及未启用滑窗时的可用性。旧页的数量、边界和 NULL 均须可复现。",
+      "sources": [
+        "temporal:266",
+        "temporal:549",
+        "page:811",
+        "tool:242",
+        "tree:93"
+      ]
+    },
+    {
+      "id": "match-page",
+      "priority": 2,
+      "categories": [
+        "preset"
+      ],
+      "targets": [
+        "table:segments/function/match"
+      ],
+      "observed": "受控 match 默认 limit=5，其余 segments 函数默认 1；lookahead 多取一行，原生堆保留 offset+limit，随后由 CLI 切页。统一入口 help 说了形状距离，省略了默认 5。开发 595 的标注在完整排序第 12，618 曾扩大到 20；八题交付一个区间，七题标注排第一。",
+      "disposition": "按页长命名并显式说明排序和续读。保留同实体等长、同采样间隔和 z 标准化 RMSE 的方法含义。五这一默认值有情境依赖，但现有证据无法认定人为拟合；排序第 12 也不能靠扩大第一页保证选对。",
+      "acceptance": "合成参考值 [0,1]、搜索值 [0..8]，规则间隔 1ms。默认返回 5、next_offset=5；offset=5 返回 3；limit=8 返回 8，端点顺序一致。若要更换默认页长，独立改变页长并固定距离。",
+      "sources": [
+        "page:237",
+        "page:854",
+        "match:181",
+        "shell:185",
+        "tool:324",
+        "matchdev"
+      ]
+    },
+    {
+      "id": "rank-cutoff",
+      "priority": 1,
+      "categories": [
+        "preset",
+        "confusing"
+      ],
+      "targets": [
+        "table:stats/window/sliding",
+        "table:stats/window/fixed",
+        "table:stats/window/explicit",
+        "table:stats/window/condition"
+      ],
+      "observed": "滑窗按分数排名时原生 top 默认每实体 1，在分页前裁掉其他候选。固定/显式窗口有不同排名作用域；条件段按首样本时间排序。相同的 limit 或 offset 因而可能分页或只能看到截断后的结果。",
+      "disposition": "统一说明“总共保留多少、按哪个实体分组、这页显示多少”。对滑窗默认 top=1 单独决定是否保留；help 已写明此默认，仍需在接口树记录。",
+      "acceptance": "两实体各三个窗；比较省略 top、显式 top=1/3、limit=1/3 及第二页。逐项核对每实体候选总数和页游标。",
+      "sources": [
+        "rollopt:34",
+        "rolling:109",
+        "tool:314",
+        "page:314"
+      ]
+    },
+    {
+      "id": "plateau",
+      "priority": 1,
+      "categories": [
+        "incomplete",
+        "preset"
+      ],
+      "targets": [
+        "table:stats/window/variation",
+        "table:expand"
+      ],
+      "observed": "form 同时控制核心/扩展区间的输出和低平台的筛选。只接受 core、plateau、low_plateau。平台核心至少三个样本；低平台要求核心中位数低于左右各最多五个相邻值的中位数，并向外侧上升。不限定高低的 plateau 无法单独筛出高平台。",
+      "disposition": "把返回核心/事件与相对背景方向分成不同语义轴；验证低/高镜像后再决定是否公开。避免为高平台新增顶层命令。已知核心的 expand 独立于发现过程。",
+      "acceptance": "构造 y 与 -y 的高低平台、平背景、只有一侧背景和两样本核心。以镜像端点核验；489 是上冲峰，不能充当高平台的正例。",
+      "sources": [
+        "segments:70",
+        "segments:239",
+        "segments:265",
+        "tool:317",
+        "8trace",
+        "windowtrace"
+      ]
+    },
+    {
+      "id": "duration-order",
+      "priority": 1,
+      "categories": [
+        "incomplete",
+        "preset"
+      ],
+      "targets": [
+        "table:stats/window/variation",
+        "table:stats/window/session",
+        "tree:sessions"
+      ],
+      "observed": "Table 的两个分段模式都只接受 duration_ms 降序，升序在适配器被拒；比起条件段能按 first_time 双向排序，这里已预先偏向最长段。Tree sessions 描述逐实体按间隔拆分，契约和返回统计另有定义。",
+      "disposition": "在同一排序轴复核升/降序，优先判定是否需要最短段；无需增加 shortest 命令。",
+      "acceptance": "同一组长短段和并列段，检查正反排序、同分规则、分页，以及最短段会不会退化成无意义的单点。",
+      "sources": [
+        "tool:567",
+        "segments:212",
+        "tree:94"
+      ]
+    },
+    {
+      "id": "expand-policy",
+      "priority": 2,
+      "categories": [
+        "redundant",
+        "preset"
+      ],
+      "targets": [
+        "table:expand"
+      ],
+      "observed": "旧 boundary 的规则已由 expand(bridge_short,exclude) 表达，默认 expand 是 (stop,include)。短反转的恢复步数 3、局部尺度 5、每侧上下文上限 512 有明确语义，当前 help 已说明。438 的旧回执对同一核心曾给出不同端点。",
+      "disposition": "只保留一个公开的已知核心扩展操作，兼容入口继续按历史版本回放。保留具名规则，未观察到阈值需要跨任务变化前，不把每个常数公开成一个参数。",
+      "acceptance": "固定核心交叉四种策略；检查严格方向、外侧等值、窗口裁切和 context_limit。",
+      "sources": [
+        "flank:32",
+        "tool:281",
+        "8trace"
+      ]
+    },
+    {
+      "id": "extrema",
+      "priority": 2,
+      "categories": [
+        "redundant",
+        "confusing"
+      ],
+      "targets": [
+        "table:segments/function/min_by",
+        "table:segments/function/max_by",
+        "table:stats",
+        "tree:extreme",
+        "tree:stats"
+      ],
+      "observed": "Table min_by/max_by 都返回每实体的极值样本；值并列时样本由数据库选择。stats 的 min_at/max_at 显式选择最早并列样本。Tree extreme(mode=min|max) 还可返回同一行的关联列。Tree stats.min_time/max_time 是非空观测的首末时刻。",
+      "disposition": "min/max 在各自极值族中已成对。按“数值/发生时刻/关联行”区分结果对象，再用方向参数复用；并列与跨实体排序未证明等价前不删除旧拼写。",
+      "acceptance": "同一极值两次出现、全空、两实体、关联列为空；逐项比值、时间和行身份，禁止拿 min_time 当 min_at。",
+      "sources": [
+        "anchors:68",
+        "stats:252",
+        "stats:394",
+        "temporal:425",
+        "tree:72"
+      ]
+    },
+    {
+      "id": "segments-name",
+      "priority": 1,
+      "categories": [
+        "confusing",
+        "redundant"
+      ],
+      "targets": [
+        "table:help",
+        "table:segments",
+        "table:segments/function/lag",
+        "table:segments/function/min_by",
+        "table:segments/function/max_by",
+        "table:segments/function/periodicity",
+        "table:segments/function/match",
+        "tree:help"
+      ],
+      "observed": "裸 segments 返回目录；lag 返回按有符号变化量排名的相邻样本对，periodicity 返回以样本为单位的周期，match 返回匹配区间。统一配置下分段本身在 stats.window。历史 489 曾把 segments 当独立工具，251 把 stats 当工具名。",
+      "disposition": "优先在树和注册说明标明 iotdb_fs → command → 算子 → 输出类型。lag 应说明“相邻对按差值排序”。目录可归入 help 的主题视图；这项审查不把每个函数升格成新命令。",
+      "acceptance": "分别检验“读上一个样本”“找最大变化”“找周期”“找事件边界”的输出对象。工具名合规和选错结果类型应分开计。",
+      "sources": [
+        "anchors:59",
+        "tool:325",
+        "page:892",
+        "8trace",
+        "windowtrace"
+      ]
+    },
+    {
+      "id": "period-model",
+      "priority": 2,
+      "categories": [
+        "preset"
+      ],
+      "targets": [
+        "table:segments/function/periodicity"
+      ],
+      "observed": "只收正的局部 Pearson 自相关峰，lag 在 2 到 min(512,样本数/2)；要求规则、有限序列。评分再乘有效样本对比例。默认页长 1 可以覆盖，但加大页长无法取回被候选条件剔除的周期。裸 segments 的说明已给出范围。 服务器另有同名全窗拟合实验版，按 R² 的局部最优排序。该报告记载早期 11 个失分中 9 个标注未进入自相关峰。两种算法共用函数名，须按实现版本归因。",
+      "disposition": "将候选方法、可搜索范围与页长分开登记。优先显示导致无候选的条件；替换算法或引入范围参数前要有独立序列证据。",
+      "acceptance": "合成基周期/倍周期、只有肩部无局部峰和长周期信号；记录正确值是否进入候选集，再评排序。",
+      "sources": [
+        "period:35",
+        "period:85",
+        "page:215",
+        "page:893",
+        "perioddev"
+      ]
+    },
+    {
+      "id": "interval-reference",
+      "priority": 2,
+      "categories": [
+        "incomplete"
+      ],
+      "targets": [
+        "table:cat/from/*",
+        "table:stats/from/*",
+        "table:stats/window/sliding",
+        "table:stats/window/fixed",
+        "table:stats/window/explicit",
+        "table:stats/window/condition",
+        "table:stats/window/variation",
+        "table:segments/function/match",
+        "table:expand"
+      ],
+      "observed": "候选页引用目前只从 rolling/sliding 或有显式 windows / fixed 的统计页产生，并要求实体可表示。条件段、形态段、match 和 expand 即使有两个端点也不会获得可供 cat/stats 使用的引用。",
+      "disposition": "按“同一字段、完整实体、精确起止样本”的输出契约决定可复用性，优先验证一个真实生产者与消费者；保留多 TAG 不能精确重建时的限制。",
+      "acceptance": "同实体两段、空页、跨页序号、多个 TAG、错误会话的引用；逐样本对照按绝对范围读取。",
+      "sources": [
+        "plugin:57",
+        "plugin:103"
+      ]
+    },
+    {
+      "id": "read-ends",
+      "priority": 2,
+      "categories": [
+        "redundant",
+        "incomplete"
+      ],
+      "targets": [
+        "table:cat",
+        "table:head",
+        "table:tail",
+        "tree:cat",
+        "tree:head",
+        "tree:tail"
+      ],
+      "observed": "cat/head 在普通有界读取上重叠，Table 的普通 cat 另有紧凑布局和候选引用。Tree 的设备数值条件只属于 cat。两侧 tail 仅能控制长度（Tree 还可选路径），不能表示同一筛选范围的末 N 行后继续翻页。",
+      "disposition": "把方向、范围、筛选和投影归入读取族。区分“对筛选后的序列取末 N”与“先取末 N 再筛选”；保留原有文本/行顺序与页大小策略。",
+      "acceptance": "稀疏匹配位于末尾之外、断续时间戳、空结果及 Tree where；同集合比较顺序、覆盖和处理字节。NDBC 数值条件有独立价值，不随入口合并而移除。",
+      "sources": [
+        "plugin:695",
+        "tool:194",
+        "tree:113",
+        "tree:296",
+        "predtrace"
+      ]
+    },
+    {
+      "id": "window-aggregate",
+      "priority": 2,
+      "categories": [
+        "incomplete",
+        "confusing"
+      ],
+      "targets": [
+        "table:stats",
+        "table:stats/window/sliding",
+        "table:stats/window/explicit",
+        "table:stats/window/fixed",
+        "table:stats/window/session",
+        "table:stats/window/variation"
+      ],
+      "observed": "Table 滑窗只接受 avg、range、var_samp，min 与 max 均被拒；显式和固定窗都支持 min/max。条件/变差/会话的 sample_count 是段大小。普通 stats 对 first/last 的显式选择又不同于 explicit 窗口。730 曾跨模式请求 min/max/first/last。",
+      "disposition": "优先解决同一统计语义在哪些窗可用，并区分切窗、计算、投影；不能从平铺枚举推出所有组合合法。这里没有“已支持 max、漏了 min”的证据。",
+      "acceptance": "同一规则采样，滑窗与显式列出同样窗口对照；min/max 成对测试，核对含空值和边缘不完整窗。",
+      "sources": [
+        "tool:117",
+        "tool:519",
+        "rollopt:45",
+        "page:751",
+        "windowtrace"
+      ]
+    },
+    {
+      "id": "tree-reductions",
+      "priority": 2,
+      "categories": [
+        "redundant",
+        "preset"
+      ],
+      "targets": [
+        "tree:stats",
+        "tree:reduce",
+        "tree:windows",
+        "table:stats/window/fixed",
+        "table:stats/window/explicit"
+      ],
+      "observed": "Tree stats 与 reduce 在部分数值统计上重叠；reduce 默认 count、first、last、delta，还支持 pooled 和分组后排名。windows 可以只生成网格描述，支持带时区的日/月历法；Table fixed 是范围内从起点构造的毫秒窗。",
+      "disposition": "复用窗口规格和相同统计量。保留建网格和读数据归约两个结果对象。默认投影可能增加未请求的字段，先量回包和复读成本。",
+      "acceptance": "零数据、跨月/DST、不同组大小和 pooled 加权平均；核对所有输出及非空端点后才声明可等价替换。",
+      "sources": [
+        "tree:98",
+        "tree:100",
+        "tool:504"
+      ]
+    },
+    {
+      "id": "gap-summary",
+      "priority": 2,
+      "categories": [
+        "preset",
+        "confusing"
+      ],
+      "targets": [
+        "tree:gaps"
+      ],
+      "observed": "gaps 检查相邻非空样本，按后样本归窗，前驱可越界；输出每窗首、末、最小、最大间隔的去重见证。即使增大 limit，也得不到其余普通间隔。",
+      "disposition": "名称或回执应写明这是间隔摘要。保留极值见证；若出现逐间隔消费者，再评估是否需要完全枚举的返回模式。",
+      "acceptance": "至少六个不同间隔，检查角色去重、跨窗前驱和普通中间间隔是否能翻页得到。",
+      "sources": [
+        "temporal:307",
+        "temporal:439",
+        "tree:93"
+      ]
+    },
+    {
+      "id": "count-and-describe",
+      "priority": 3,
+      "categories": [
+        "confusing",
+        "redundant"
+      ],
+      "targets": [
+        "table:count",
+        "tree:count",
+        "table:stats",
+        "tree:stats",
+        "table:stat",
+        "tree:stat",
+        "table:file",
+        "tree:file",
+        "table:meta",
+        "tree:meta",
+        "table:schema",
+        "tree:schema",
+        "tree:wc"
+      ],
+      "observed": "count 有行数、空值/非空数等结果；stats(count) 是所选统计。stat 读虚拟对象属性，普通文件的大小路径会读取内容计算长度；file 给出类型，meta 读取数据库元数据，schema 列出列定义。Tree wc 固定编译为 wc -c，输出字节数。",
+      "disposition": "保留不同结果对象。对 stat/stats、wc/count、meta/schema 写清单位、输入范围与可能扫描成本；只需类型时避免为合并而强制走 stat。",
+      "acceptance": "同一带 NULL 的表以及大小不同但行数相同的虚拟文件；检查类型、行数、字节数和后端读取差异。",
+      "sources": [
+        "shell:530",
+        "stats:218",
+        "tree:359",
+        "tool:344"
+      ]
+    },
+    {
+      "id": "navigation-text",
+      "priority": 3,
+      "categories": [
+        "confusing"
+      ],
+      "targets": [
+        "table:ls",
+        "tree:ls",
+        "tree:tree",
+        "tree:find",
+        "tree:grep",
+        "tree:cut",
+        "tree:paste",
+        "tree:join"
+      ],
+      "observed": "ls/tree 都用于层次浏览，find 是匹配路径。find.pattern 是 glob，grep.pattern 是正文正则；cut 投影 CSV 字段，paste 并排输出，join 按键连接。这几项沿用的文件系统或文本操作语义可区分。",
+      "disposition": "保留。树上公共 pattern 不应被解释为同一种表达式。仅在深度、输出格式及消费契约一致时才把 ls/tree 作为同一浏览操作的视图。",
+      "acceptance": "同名不同路径、文件名与内容交叉命中、正则与 glob 的星号、行数不等和重复连接键。",
+      "sources": [
+        "tree:54",
+        "tree:339"
+      ]
+    }
+  ]
+}

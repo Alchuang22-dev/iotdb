@@ -53,6 +53,7 @@ public final class TemporalOptions {
     NE
   }
 
+  private final boolean includeFlatEndpoint;
   private final boolean descendingRuns;
   private final Neighbors neighbors;
   private final RollingOptions rolling;
@@ -66,7 +67,7 @@ public final class TemporalOptions {
   private final long gap;
 
   public TemporalOptions(Mode mode, ReadOptions read, String field, String extremum, long gap) {
-    this(mode, read, field, extremum, gap, "", "", false, Neighbors.NONE, null, null);
+    this(mode, read, field, extremum, gap, "", "", false, Neighbors.NONE, null, null, true);
   }
 
   private TemporalOptions(
@@ -80,7 +81,9 @@ public final class TemporalOptions {
       boolean descendingRuns,
       Neighbors neighbors,
       RollingOptions rolling,
-      ReadOptions.Window core) {
+      ReadOptions.Window core,
+      boolean includeFlatEndpoint) {
+    this.includeFlatEndpoint = includeFlatEndpoint;
     if (mode == Mode.BOUNDARY && core == null)
       throw new IllegalArgumentException(
           FsTemporalMessages
@@ -153,8 +156,21 @@ public final class TemporalOptions {
         throw new IllegalArgumentException(
             FsTemporalMessages.EXCEPTION_RUNS_ORDER_MUST_BE_TIME_ASC_OR_TIME_DESC_6F3EF6D9);
     }
+    Mode mode = Mode.valueOf(command.getType().name());
+    String flat =
+        command.optionValue("--flat-endpoint", mode == Mode.BOUNDARY ? "exclude" : "include");
+    if (!"include".equals(flat) && !"exclude".equals(flat))
+      throw new IllegalArgumentException(
+          FsTemporalMessages.EXCEPTION_FLAT_ENDPOINT_MUST_BE_INCLUDE_OR_EXCLUDE_0AE45BE1);
+    if (mode == Mode.EXPAND) {
+      String reversal = command.optionValue("--reversal-policy", "stop");
+      if ("bridge_short".equals(reversal)) mode = Mode.BOUNDARY;
+      else if (!"stop".equals(reversal))
+        throw new IllegalArgumentException(
+            FsTemporalMessages.EXCEPTION_REVERSAL_POLICY_MUST_BE_STOP_OR_BRIDGE_SHORT_A50755A4);
+    }
     return new TemporalOptions(
-        Mode.valueOf(command.getType().name()),
+        mode,
         command.getReadOptions(),
         command.optionValue("--field", ""),
         command.optionValue("--mode", ""),
@@ -167,7 +183,8 @@ public final class TemporalOptions {
         command.getType() == FilesystemCommand.Type.EXPAND
                 || command.getType() == FilesystemCommand.Type.BOUNDARY
             ? parseCore(command)
-            : null);
+            : null,
+        "include".equals(flat));
   }
 
   private static ReadOptions.Window parseCore(FilesystemCommand command) {
@@ -189,6 +206,10 @@ public final class TemporalOptions {
     throw new IllegalArgumentException(
         FsTemporalMessages
             .EXCEPTION_EXPAND_REQUIRES_ORDERED_CORE_SAMPLE_TIMES_INSIDE_THE_SELECTED_BOUNDS_5EE69B17);
+  }
+
+  public boolean includesFlatEndpoint() {
+    return includeFlatEndpoint;
   }
 
   public ReadOptions.Window getCore() {

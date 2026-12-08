@@ -54,7 +54,63 @@ def inventory(directory):
             if f.is_file() and "__pycache__" not in f.parts}
 
 
-def freeze(work, profile, parent, evaluator, selection, sealed, score_review):
+def grammar_check(protocol, tree, binding, snapshot):
+    proc = subprocess.run(
+        ["node", str(protocol / "fs_grammar.mjs"), "verify", str(tree), binding["profile"],
+         str(snapshot / binding["plugin"])], text=True, capture_output=True, timeout=30)
+    return {"passed": proc.returncode == 0, "witness": (proc.stdout or proc.stderr).strip()[-1500:]}
+
+
+def grammar_parent(previous):
+    if previous is None:
+        return Path(__file__).with_name("fs_grammar.json")
+    state = read(previous / "state.json")
+    index = state["accepted"]
+    require(index is not None and 1 <= index <= len(state["attempts"]), "No accepted grammar in prior round")
+    require(inventory(previous / "protocol") == state["protocol"]
+            and state["attempts"][index - 1]["status"] == "contract_pass"
+            and inventory(previous / f"candidate-{index}") == state["attempts"][index - 1]["files"],
+            "Prior grammar or accepted interface changed")
+    return previous / "protocol/merged-grammar.json"
+
+
+def freeze_grammar(protocol, spec, proposal, previous):
+    # A prepare-only replay of the registered historical protocol cannot launch dsh.
+    historical = Path(__file__).with_name("records_replay.json")
+    if ("--prepare-only" in spec["argv"] and historical.is_file() and spec == read(historical)
+            and not proposal and not previous):
+        return
+    binding = spec.get("fs_grammar")
+    fs_files = {"fs-discovery-tools.mjs", "fs_tool_runner.py", "native_fs.py", "index.js",
+                "tool_adapter.py", "dsh_tool_runner.py"}
+    if not binding and not fs_files.intersection(spec["allowed"]):
+        require(not proposal and not previous, "Grammar inputs need an FS profile")
+        return
+    require(isinstance(binding, dict) and set(binding) == {"profile", "plugin"}
+            and binding["profile"] in {"table", "tree"} and binding["plugin"] in spec["files"],
+            "Register fs_grammar.profile and its snapshotted plugin before an FS change")
+    require(proposal is not None, "FS changes need a trace-backed grammar proposal at freeze")
+    proposal_data = read(proposal)
+    require(proposal_data.get("profile") == binding["profile"], "Proposal and runner profiles differ")
+    require(isinstance(proposal_data.get("trace"), list) and proposal_data["trace"], "Missing trace references")
+    selected = {q["id"] for q in read(protocol / "selection.json")["selected"]}
+    require(all(isinstance(ref, str) and ref.rpartition("#")[0] in selected
+                and ref.rpartition("#")[2] for ref in proposal_data["trace"]),
+            "Use selected development question IDs and call IDs as question#call")
+    for name in ("fs_grammar.mjs", "fs_bindings.py"):
+        shutil.copyfile(Path(__file__).with_name(name), protocol / name)
+    shutil.copyfile(grammar_parent(previous), protocol / "base-grammar.json")
+    shutil.copyfile(proposal, protocol / "proposal.json")
+    base = grammar_check(protocol, protocol / "base-grammar.json", binding, protocol / "parent")
+    require(base["passed"], "Parent FS differs from the registered grammar: " + base["witness"])
+    proc = subprocess.run(["node", str(protocol / "fs_grammar.mjs"), "merge",
+                           str(protocol / "base-grammar.json"), str(protocol / "proposal.json")],
+                          text=True, capture_output=True, timeout=30)
+    require(proc.returncode == 0, "Grammar merge rejected: " + proc.stderr.strip())
+    write(protocol / "merged-grammar.json", json.loads(proc.stdout))
+
+
+def freeze(work, profile, parent, evaluator, selection, sealed, score_review, proposal=None, previous=None):
     require(not (work / "state.json").exists(), "Round already frozen")
     spec = read(profile)
     files = spec["files"]
@@ -96,6 +152,7 @@ def freeze(work, profile, parent, evaluator, selection, sealed, score_review):
         for name, src in [("check.py", evaluator), ("selection.json", selection), ("profile.json", profile),
                           ("score_review.json", score_review)]:
             shutil.copyfile(src, frozen / name)
+        freeze_grammar(frozen, spec, proposal, previous)
         manifest = inventory(frozen)
         dest = work / "protocol"
         if dest.exists():
@@ -123,7 +180,14 @@ def check(work, state, spec, candidate):
     unexpected = [name for name in files if sha(parent / name) != files[name]
                   and name not in spec["allowed"]]
     item.update(files=files, unauthorized_changes=unexpected)
-    if not unexpected:
+    grammar = work / "protocol/merged-grammar.json"
+    grammar_pass = True
+    if not unexpected and grammar.exists():
+        item["grammar"] = grammar_check(work / "protocol", grammar, spec["fs_grammar"], snapshot)
+        grammar_pass = item["grammar"]["passed"]
+        if not grammar_pass:
+            item["failed"] = ["public_fs_grammar"]
+    if not unexpected and grammar_pass:
         evaluator = work / "protocol/check.py"
         proc = subprocess.run([sys.executable, "-B", str(evaluator), str(parent), str(snapshot)],
                               capture_output=True, text=True, timeout=180)
@@ -166,6 +230,8 @@ def main():
     init = commands.add_parser("freeze")
     for key in ("profile", "parent", "evaluator", "selection", "sealed", "score_review"):
         init.add_argument(key, type=Path)
+    init.add_argument("--proposal", type=Path)
+    init.add_argument("--grammar-parent-round", type=Path, help="Prior retained round with a verified, accepted snapshot")
     commands.add_parser("check").add_argument("candidate", type=Path)
     commands.add_parser("dispatch").add_argument("index", type=int)
     args = parser.parse_args()
@@ -174,7 +240,8 @@ def main():
     with (work / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args.command == "freeze":
-            freeze(work, args.profile, args.parent, args.evaluator, args.selection, args.sealed, args.score_review)
+            freeze(work, args.profile, args.parent, args.evaluator, args.selection, args.sealed, args.score_review,
+                   args.proposal, args.grammar_parent_round)
             return 0
         state = read(work / "state.json")
         require(inventory(work / "protocol") == state["protocol"], "Frozen protocol changed")
