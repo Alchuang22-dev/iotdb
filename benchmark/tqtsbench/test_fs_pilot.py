@@ -21,9 +21,28 @@ import unittest
 
 from fs_tool_runner import PAGED, build_command, command_failed, execute, filesystem_page, function_directory, help_text, resource_metrics
 from fs_tool_runner import stats_scope_receipt
+from tool_runner import context_page
 
 
 class FsBoundaryTest(unittest.TestCase):
+    def test_shared_catalog_has_identical_semantics_and_interface_templates(self):
+        for query in ("weighted", "arithmetic", "mean", "unknown calculation"):
+            sql = context_page({}, {"pointer": "/functions", "query": query}, functions=True)
+            fs = function_directory({"command": "find", "path": "/@functions",
+                                     "pattern": query, "max_depth": 4})
+            self.assertEqual(sql["matched"], fs["matched"])
+            for left, right in zip(sql["rows"], fs["rows"]):
+                self.assertEqual({k:v for k,v in left.items() if k != "template"},
+                                 {k:v for k,v in right.items() if k != "template"})
+                self.assertIn(left["name"] + "(<measurement>)", left["template"]["sql"])
+                self.assertEqual(right["template"]["aggregates"], [left["name"]])
+        first = context_page({}, {"pointer": "/functions", "limit": 1}, functions=True)
+        second = context_page({}, {"pointer": "/functions", "limit": 1,
+                                   "offset": first["next_offset"]}, functions=True)
+        self.assertNotEqual(first["rows"][0]["name"], second["rows"][0]["name"])
+        self.assertIsNone(second["next_offset"])
+        self.assertEqual(context_page({}, {"pointer": "/functions"})["entries"], [])
+
     def test_stats_scope_preserves_results_and_distinguishes_window_grain(self):
         args = {"command": "stats", "where": {"field": "humidity", "op": "gt", "values": [80]}}
         row = {"object": "root.db.device", "field": "humidity", "avg": 89.5,

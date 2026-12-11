@@ -23,6 +23,7 @@ import re
 import subprocess
 import time
 from pathlib import Path
+from function_catalog import function_entries, function_page
 
 
 def validate_sql(sql, package):
@@ -57,8 +58,15 @@ def flatten(value, path=""):
         yield {"path": path, "value": value}
 
 
-def context_page(context, args):
+def context_page(context, args, functions=False):
     prefix = args.get("pointer", "")
+    if functions:
+        if prefix == "/functions" or prefix.startswith("/functions/"):
+            return function_page("sql", args.get("query", ""),
+                                 prefix.split("/", 2)[2] if prefix != "/functions" else None,
+                                 args.get("offset", 0), args.get("limit", 20))
+        context = {**context, "functions": {
+            entry["name"]: entry for entry in function_entries("sql")}}
     query = args.get("query", "").casefold()
     offset, limit = args.get("offset", 0), args.get("limit", 20)
     if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 40:
@@ -83,24 +91,26 @@ def execute(config, request):
     start = time.monotonic()
     try:
         if kind == "context":
-            payload = context_page(json.loads(Path(config["context"]).read_text()), args)
+            payload = context_page(json.loads(Path(config["context"]).read_text()), args,
+                                   functions=config.get("function_catalog", False))
         elif kind == "sql":
             sql = validate_sql(args["sql"], config["package"])
             # Dedicated read-only per-package credentials, never sent to the model.
             creds = json.loads(Path(config["credentials"]).read_text())
-            argv = [config["cli"], "-h", "127.0.0.1", "-p", "32867", "-u", creds["username"], "-pw", creds["password"], "-sql_dialect", "tree", "-disableISO8601", "-e", sql]
-            proc = subprocess.run(argv, capture_output=True, text=True, timeout=45)
+            argv = [config["cli"], "-h", "127.0.0.1", "-p", str(config.get("port", 32867)), "-u", creds["username"], "-pw", creds["password"], "-sql_dialect", "tree", "-disableISO8601", "-e", sql]
+            proc = subprocess.run(argv, capture_output=True, text=True, timeout=config.get("sql_seconds", 45))
             (out / "stdout.txt").write_text(proc.stdout)
             (out / "stderr.txt").write_text(proc.stderr)
             error = proc.returncode != 0 or bool(re.search(r"(?:Error (?:code|message)|Exception|SQL execution error)", proc.stdout+proc.stderr, re.I))
-            payload = {"stdout": proc.stdout[:24000], "stderr": proc.stderr[:2000], "truncated": len(proc.stdout)>24000, "is_error": error, "exit_code": proc.returncode}
+            chars = config.get("sql_output_chars", 24000)
+            payload = {"stdout": proc.stdout[:chars], "stderr": proc.stderr[:2000], "truncated": len(proc.stdout)>chars, "is_error": error, "exit_code": proc.returncode}
             if payload["truncated"]:
                 payload["continuation"] = "Result truncated. Narrow the query or use LIMIT/OFFSET. Full raw output is retained for offline analysis, not available to the agent."
         else:
             raise ValueError("Unknown tool")
     except subprocess.TimeoutExpired:
         # TimeoutExpired includes argv, which contains the private database password.
-        payload = {"is_error": True, "error": "SQL query exceeded the 45 second execution limit"}
+        payload = {"is_error": True, "error": f"SQL query exceeded the {config.get('sql_seconds', 45)} second execution limit"}
     except Exception as exc:
         payload = {"is_error": True, "error": str(exc)}
     result = {"content": json.dumps(payload, ensure_ascii=False), "elapsedMs": (time.monotonic()-start)*1000, "isError": payload.get("is_error", False)}

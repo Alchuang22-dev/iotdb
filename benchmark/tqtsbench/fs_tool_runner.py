@@ -30,6 +30,7 @@ import tempfile
 import time
 
 from tool_runner import context_page
+from function_catalog import function_page
 
 COMMANDS = ("help", "ls", "find", "tree", "schema", "meta", "stats", "count", "cat", "head", "tail", "stat", "file", "grep", "cut", "paste", "join", "wc")
 AGGREGATES = ("count", "min", "max", "sum", "avg", "median", "first", "last", "min_time", "max_time", "null_count")
@@ -453,10 +454,6 @@ def filesystem_page(args, rows, package):
 def function_directory(args):
     """Public, installation-scoped bindings. Only functions enabled for this backend appear."""
     command = args["command"]
-    entries = {
-        "INTEGRALAVG": ("Time-weighted mean of numeric observations by trapezoidal integration over elapsed time.", {"weighted", "integral", "integration", "trapezoidal", "duration", "elapsed", "时间加权", "积分"}),
-        "AVG": ("Arithmetic mean of non-null observations, with equal weight per sample.", {"arithmetic", "ordinary", "sample", "samples", "unweighted", "算术", "算术平均"}),
-    }
     path = args["path"]
     if path == "/@functions" and command in ("find", "ls"):
         allowed = {"command", "path", "pattern"}
@@ -469,24 +466,11 @@ def function_directory(args):
         query = args.get("pattern", "")
         if not isinstance(query, str) or len(query) > 256:
             raise ValueError("Expected a short search string")
-        tokens = set(re.findall(r"[^\W_]+", query.casefold()))
-        generic = {"mean", "average", "averages", "avg", "平均"}
-        all_rows = command == "ls" or not tokens
-        names = [n for n, (_, tags) in entries.items()
-                 if all_rows or n.lower() in tokens or tokens & tags]
-        if not names and tokens & generic:
-            names = list(entries)
+        return function_page("fs", query if command == "find" else "")
     elif command == "cat" and path.startswith("/@functions/") and set(args) == {"command", "path"}:
         name = path.removeprefix("/@functions/").upper()
-        if name not in entries:
-            raise ValueError("Unknown function in this directory")
-        names = [name]
-    else:
-        raise ValueError("Use ls or find on /@functions, or cat a function entry")
-    return {"rows": [{"name": n, "meaning": entries[n][0],
-                      "template": {"command": "stats", "path": "<device path>",
-                                   "measurements": ["<numeric field>"], "aggregates": [n]}}
-                     for n in names], "has_more": False, "is_error": False}
+        return function_page("fs", name=name)
+    raise ValueError("Use ls or find on /@functions, or cat a function entry")
 
 
 def stats_scope_receipt(args, payload):

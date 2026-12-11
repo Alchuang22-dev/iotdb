@@ -1,0 +1,78 @@
+{
+  "scope": "Validated shared Tree SQL/FS bindings. Availability is checked against the target installation before experiments.",
+  "functions": [
+    {
+      "name": "INTEGRALAVG",
+      "meaning": "Time-weighted mean of numeric observations by trapezoidal integration over elapsed time.",
+      "tags": [
+        "weighted",
+        "integral",
+        "integration",
+        "trapezoidal",
+        "duration",
+        "elapsed",
+        "时间加权",
+        "积分"
+      ],
+      "parameters": {
+        "measurement": "one numeric measurement",
+        "source": "one Tree-model device",
+        "where": "optional numeric row predicate, applied before aggregation",
+        "time": "optional inclusive epoch-ms bounds, applied before aggregation"
+      },
+      "result": "one aggregate value per device and measurement over the filtered input",
+      "templates": {
+        "sql": {
+          "sql": "SELECT INTEGRALAVG(<measurement>) FROM <device> [WHERE <predicate>]"
+        },
+        "fs": {
+          "command": "stats",
+          "path": "<device path>",
+          "measurements": [
+            "<measurement>"
+          ],
+          "aggregates": [
+            "INTEGRALAVG"
+          ]
+        }
+      },
+      "template_notes": "Angle brackets denote placeholders; square-bracket SQL clauses are optional. FS filters use where={field,op,values}, start_ms and end_ms."
+    },
+    {
+      "name": "AVG",
+      "meaning": "Arithmetic mean of non-null observations, with equal weight per sample.",
+      "tags": [
+        "arithmetic",
+        "ordinary",
+        "sample",
+        "samples",
+        "unweighted",
+        "算术",
+        "算术平均"
+      ],
+      "parameters": {
+        "measurement": "one numeric measurement",
+        "source": "one Tree-model device",
+        "where": "optional numeric row predicate, applied before aggregation",
+        "time": "optional inclusive epoch-ms bounds, applied before aggregation"
+      },
+      "result": "one aggregate value per device and measurement over the filtered input",
+      "templates": {
+        "sql": {
+          "sql": "SELECT AVG(<measurement>) FROM <device> [WHERE <predicate>]"
+        },
+        "fs": {
+          "command": "stats",
+          "path": "<device path>",
+          "measurements": [
+            "<measurement>"
+          ],
+          "aggregates": [
+            "AVG"
+          ]
+        }
+      },
+      "template_notes": "Angle brackets denote placeholders; square-bracket SQL clauses are optional. FS filters use where={field,op,values}, start_ms and end_ms."
+    }
+  ]
+}
