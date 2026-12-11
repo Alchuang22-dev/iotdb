@@ -39,12 +39,12 @@ const canonical = x => Array.isArray(x) ? x.map(canonical) : x && typeof x === "
 export const digest = x => createHash("sha256").update(JSON.stringify(canonical(x))).digest("hex");
 
 // Capture the plugin's own registration. Execute no tools, model requests or SQL.
-export async function inspect(profile, plugin) {
+export async function inspect(profile, plugin, tree) {
   const {flags} = profiles[profile];
   const source = plugin ? pathToFileURL(resolve(plugin)) : new URL(profiles[profile].plugin, import.meta.url);
   const definitions = [];
   await (await import(source)).apply({tools:{register:t => definitions.push(t)}}, {
-    ...flags, arm:"filesystem", database:"dev", filesystemPath:"/dev/data.csv", runner:"unused",
+    ...flags, ...(tree?.features?.[profile] ? {features:tree.features[profile]} : {}), arm:"filesystem", database:"dev", filesystemPath:"/dev/data.csv", runner:"unused",
     outputRoot:"unused", python:"unused", executable:"unused",
     toolsModule:"data:text/javascript,export const defineTool = t => t"
   });
@@ -140,10 +140,26 @@ export function merge(base, p) {
   assert(branch && Object.hasOwn(branch, selector), "unknown binding of the selected production");
   const fields = tree.types[profile];
   const common = ["base","profile","production","selector","trace","existing","gap","preserve","action"];
-  const extras = {index_result_page:[], rename_function:["value"], bind_duration_order:[], inherit_page_limit:[], fold_command:["host","discriminator"], reuse:[], add_option:["field","axis","type"], extend_choice:["field","value"]};
+  const extras = {register_functions:[], index_result_page:[], rename_function:["value"], bind_duration_order:[], inherit_page_limit:[], fold_command:["host","discriminator"], reuse:[], add_option:["field","axis","type"], extend_choice:["field","value"]};
   assert(Object.hasOwn(extras,p.action), "unsupported edit; commands and defaults are frozen");
   assert.deepEqual(Object.keys(p).sort(), [...common,...extras[p.action]].sort(), "undeclared proposal field");
   if (p.action === "reuse") return tree;
+  if (p.action === "register_functions") {
+    assert(profile === "tree" && production === "aggregate.statistics" && selector === "stats"
+      && !tree.features?.tree, "requires reviewed Tree registered-function integration");
+    assert.deepEqual(sorted(fields.aggregates.items.enum), sorted(["count","min","max","sum","avg","median","first","last","min_time","max_time","null_count"]));
+    tree.features = {...tree.features, tree:["temporal","extreme","grid","reduce","registered-stats"]};
+    fields.aggregates.items = {type:"string"};
+    branch[selector] = sorted([...branch[selector], "where"]);
+    tree.functionDirectory = {path:"/@functions", sqlPointer:"/functions",
+      catalog:"function-catalog.json", implementation:"function_catalog.py",
+      operations:["ls","find","cat"], depth:"same validation as find; entries at depth 1",
+      capabilityFilter:"function_names; only installation-validated common bindings",
+      templates:["sql","sql-batch","fs"]};
+    for (const [key,n] of Object.entries(size(tree,profile)))
+      assert(n <= base.limits[profile][key], profile + " cumulative " + key + " budget exceeded");
+    return tree;
+  }
   if (p.action === "index_result_page") {
     assert(profile === "table" && production === "read.samples" && selector === "cat/from/*"
       && branch[selector].includes("offset") && branch[selector].includes("limit")
@@ -294,7 +310,7 @@ async function main([cmd,...args]) {
   if (cmd === "verify" && (args.length === 0 || args.length === 3)) {
     const tree = await load(args[0] ?? registry);
     for (const profile of (args.length ? [args[1]] : Object.keys(profiles))) {
-      verify(tree,profile,await inspect(profile,args[2]));
+      verify(tree,profile,await inspect(profile,args[2],tree));
       const plugin = args[2] ?? fileURLToPath(new URL(profiles[profile].plugin, import.meta.url));
       let dir = dirname(resolve(plugin));
       if (profile === "table" && !existsSync(resolve(dir,"tool_adapter.py"))) dir = dirname(dir);

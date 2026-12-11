@@ -71,5 +71,21 @@ class PilotBoundaryTest(unittest.TestCase):
         self.assertEqual(final_object('```json\n{}\n```\n```json\n{}\n```'), {})
 
 
+class BatchCompatibilityTest(unittest.TestCase):
+    def test_validate_entire_batch_before_execution_and_split_budget(self):
+        from tool_runner import run_statements
+        config = {"package":"iotdb_ndbc", "sql_output_chars":40000, "sql_seconds":180}
+        with tempfile.TemporaryDirectory() as td:
+            with patch("tool_runner.run_sql", return_value={"is_error":False, "stdout":"ok"}) as run:
+                with self.assertRaises(ValueError):
+                    run_statements(config, {"statements":["SHOW VERSION", "DROP DATABASE root.iotdb_ndbc"]}, Path(td))
+                run.assert_not_called()
+                result = run_statements(config, {"statements":["SHOW VERSION", "SHOW DEVICES root.iotdb_ndbc.**"]}, Path(td))
+                self.assertFalse(result["is_error"])
+                self.assertEqual([x["statement_index"] for x in result["results"]], [0,1])
+                self.assertEqual(run.call_args.args[0]["sql_output_chars"], 20000)
+                self.assertLessEqual(run.call_args.kwargs["seconds"], 180)
+
+
 if __name__ == "__main__":
     unittest.main()

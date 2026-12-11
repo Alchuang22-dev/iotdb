@@ -1,0 +1,22 @@
+{
+  "server": "101.6.42.165",
+  "experiment": "/data/zzy/iotdb-fs-exp/results/tqts-retained-mainline-20261211",
+  "source": "/data/zzy/iotdb-fs-exp/src/iotdb/benchmark/tqtsbench",
+  "features": [
+    "temporal",
+    "extreme",
+    "grid",
+    "reduce",
+    "registered-stats"
+  ],
+  "function_catalog": true,
+  "function_names": [
+    "AVG"
+  ],
+  "multi_statement": true,
+  "multiStatement": true,
+  "udfCapabilityHint": true,
+  "function_directory_hint": false,
+  "stats_scope_receipt": false,
+  "scope": "TQTS read-only accounts at port 32867; AVG verified, INTEGRALAVG unavailable; not a universal installation manifest"
+}

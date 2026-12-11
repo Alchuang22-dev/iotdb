@@ -18,7 +18,7 @@
     "aggregate.statistics": {
       "result": "statistics by scope",
       "tree": {
-        "stats": ["aggregates", "end_ms", "measurements", "path", "start_ms", "windows"]
+        "stats": ["aggregates", "end_ms", "measurements", "path", "start_ms", "where", "windows"]
       },
       "table": {
         "stats": ["aggregates", "endMs", "measurement", "startMs", "tagName", "tagOperator", "tagValue"],
@@ -290,7 +290,7 @@
       "end_ms": {"type": "integer"},
       "limit": {"type": "integer"},
       "offset": {"type": "integer"},
-      "aggregates": {"type": "array", "items": {"type": "string", "enum": ["avg", "count", "first", "last", "max", "max_time", "median", "min", "min_time", "null_count", "sum"]}},
+      "aggregates": {"type": "array", "items": {"type": "string"}},
       "windows": {"type": "array", "items": {"type": "object", "properties": {"start_ms": {"type": "integer", "required": true}, "end_ms": {"type": "integer", "required": true}}, "additionalProperties": false}},
       "max_depth": {"type": "integer"},
       "pattern": {"type": "string"},
@@ -414,5 +414,7 @@
       "left_field": "join.left_field",
       "right_field": "join.right_field"
     }
-  }
+  },
+  "features": {"tree": ["temporal", "extreme", "grid", "reduce", "registered-stats"]},
+  "functionDirectory": {"path": "/@functions", "sqlPointer": "/functions", "catalog": "function-catalog.json", "implementation": "function_catalog.py", "operations": ["ls", "find", "cat"], "depth": "same validation as find; entries at depth 1", "capabilityFilter": "function_names; only installation-validated common bindings", "templates": ["sql", "sql-batch", "fs"]}
 }

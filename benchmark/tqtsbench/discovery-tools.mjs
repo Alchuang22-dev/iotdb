@@ -24,17 +24,23 @@ export async function apply(ctx, config) {
   const functionDiscovery = config.functionCatalog
     ? ' SQL exposes registered database functions. Find functions by meaning with dataset_context(pointer="/functions", query="<operation>"); returned templates specify how to call them.'
     : '';
+  const multi = config.multiStatement === true;
   const budget = config.toolBudget ?? 30;
   let calls = 0;
   for (const kind of ['context', 'sql']) {
     ctx.tools.register(defineTool({
       name: kind === 'sql' ? 'iotdb_sql' : 'dataset_context',
       description: kind === 'sql'
-        ? 'Execute one read-only IoTDB TREE SQL statement in the assigned database. Multiple calls are permitted for discovery, queries and correction. SELECT; SHOW TIMESERIES/DEVICES/CHILD PATHS/CHILD NODES/VERSION; COUNT TIMESERIES/DEVICES/NODES. Use explicit root paths. No other SQL statements.' + functionDiscovery
+        ? (multi
+          ? 'Execute 1..8 independent read-only IoTDB TREE SQL statements in the assigned database in one call, in order; each result is returned separately and they share one output bound. Multiple calls are permitted for discovery, queries and correction. '
+          : 'Execute one read-only IoTDB TREE SQL statement in the assigned database. Multiple calls are permitted for discovery, queries and correction. ')
+          + 'SELECT; SHOW TIMESERIES/DEVICES/CHILD PATHS/CHILD NODES/VERSION; COUNT TIMESERIES/DEVICES/NODES. Use explicit root paths. No other SQL statements.' + functionDiscovery
         : 'Retrieve original benchmark public dataset documentation on demand. This contains field meanings, units, device mappings, time conventions and dialect notes, never questions or answers. Results are scalar entries with JSON-pointer paths. Start with query or pointer=/database; use a returned parent pointer to inspect a related record. query is a case-insensitive literal substring; empty query matches all. Follow next_offset with identical query/pointer.' + (config.functionCatalog ? ' Under /functions, queries match function meanings and return complete entries with parameters and SQL templates.' : ''),
-      parameters: kind === 'sql' ? {
-        sql: { type: 'string', required: true, description: 'One read-only IoTDB tree-model SQL statement.' },
+      parameters: kind === 'sql' ? (multi ? {
+        statements: { type: 'array', items: { type: 'string' }, required: true, description: '1..8 independent read-only IoTDB tree-model SQL statements, one per array element.' },
       } : {
+        sql: { type: 'string', required: true, description: 'One read-only IoTDB tree-model SQL statement.' },
+      }) : {
         pointer: { type: 'string', description: 'JSON-pointer prefix; default empty (all public context).' },
         query: { type: 'string', description: 'Literal substring filter over each path and value; default empty.' },
         offset: { type: 'integer', description: 'Result offset, default 0.' },

@@ -451,7 +451,7 @@ def filesystem_page(args, rows, package):
     return page(low)
 
 
-def function_directory(args):
+def function_directory(args, names=None):
     """Public, installation-scoped bindings. Only functions enabled for this backend appear."""
     command = args["command"]
     path = args["path"]
@@ -466,10 +466,10 @@ def function_directory(args):
         query = args.get("pattern", "")
         if not isinstance(query, str) or len(query) > 256:
             raise ValueError("Expected a short search string")
-        return function_page("fs", query if command == "find" else "")
+        return function_page("fs", query if command == "find" else "", names=names)
     elif command == "cat" and path.startswith("/@functions/") and set(args) == {"command", "path"}:
         name = path.removeprefix("/@functions/").upper()
-        return function_page("fs", name=name)
+        return function_page("fs", name=name, names=names)
     raise ValueError("Use ls or find on /@functions, or cat a function entry")
 
 
@@ -515,7 +515,7 @@ def execute(config, request):
         elif (kind == "fs" and "registered-stats" in config.get("features", [])
               and isinstance(args.get("path"), str)
               and args["path"].split("/")[:2] == ["", "@functions"]):
-            payload = function_directory(args)
+            payload = function_directory(args, config.get("function_names"))
         elif kind == "fs":
             command = build_command(args,config["package"],config.get("features",[]))
             if command is None:

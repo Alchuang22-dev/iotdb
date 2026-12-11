@@ -258,5 +258,24 @@ class FsBoundaryTest(unittest.TestCase):
         self.assertEqual(resource_metrics("Maximum resident set size (kbytes): 1234\nUser time (seconds): 1.25\nSystem time (seconds): 0.10"), {"peak_rss_kib": 1234.0, "cpu_user_seconds": 1.25, "cpu_system_seconds": 0.1})
 
 
+class FunctionInstallationTest(unittest.TestCase):
+    def test_same_capability_filter_and_batch_template(self):
+        from function_catalog import function_page
+        from tool_runner import context_page
+        from fs_tool_runner import function_directory
+        sql = context_page({}, {"pointer":"/functions", "query":"average"},
+                           functions=True, function_names=["AVG"], multi_statement=True)
+        fs = function_directory({"command":"find", "path":"/@functions", "pattern":"average", "max_depth":1}, ["AVG"])
+        self.assertEqual([x["name"] for x in sql["rows"]], ["AVG"])
+        self.assertEqual([{k:v for k,v in x.items() if k != "template"} for x in sql["rows"]],
+                         [{k:v for k,v in x.items() if k != "template"} for x in fs["rows"]])
+        self.assertEqual(list(sql["rows"][0]["template"]), ["statements"])
+        self.assertEqual(function_page("sql", names=[])["rows"], [])
+        with self.assertRaises(ValueError):
+            function_directory({"command":"cat", "path":"/@functions/INTEGRALAVG"}, ["AVG"])
+        with self.assertRaises(ValueError):
+            function_page("sql", names=["UNKNOWN"])
+
+
 if __name__ == "__main__":
     unittest.main()

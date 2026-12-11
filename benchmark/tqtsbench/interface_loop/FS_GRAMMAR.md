@@ -87,3 +87,11 @@ python3 "$G/gate.py" ROUND dispatch PASSING_ATTEMPT_NUMBER
 ```
 
 PROFILE 中用 `fs_grammar: {"profile":"tree","plugin":"fs-discovery-tools.mjs"}` 或相应的 Table 插件文件名登记入口；快照同时包含适配器及运行依赖。第二轮起可在 freeze 上用 `--grammar-parent-round RETAINED_ROUND` 指向之前决定保留的轮次。该目录的协议与通过验收的候选须通过哈希核验。每轮的 protocol 中保存 base-grammar、proposal 和 merged-grammar，state.json 保存候选验收结果。题号属于开发集由 gate 检查，调用号的内容由原始 trace 或已有 discovery card 核实。普通 BM 脚本仍可独立做基线采样；只有经 gate 冻结、校验、分发的记录可用于新接口晋级。既有 prepare-only 历史回放单独保留。
+
+## 已保留函数目录的主线整合（2026-12-11）
+
+`registered-functions-merge.json` 将已通过人工审核的注册函数绑定纳入 Tree 树；历史父树保存于 `history/pre-registered-functions.json`。新树声明实际 feature 集、`stats.where` 和注册函数名称类型，并登记 `/@functions` 与 SQL `/functions` 的同源目录。根命令数仍为 23，没有为每个 UDF 新建命令。此合并登记已有实现，不作为新的模型收益实验。
+
+快照必须同时包含 `function_catalog.py` 与 `function-catalog.json`，不能只复制工具适配器。门禁按树声明的实际 features 检查参数绑定、共享目录和调用模板；错误参数反例必须确实改变源代码，禁止无效字符串替换形成假通过。冻结的 `function_names` 决定当前实例可展示的共同绑定，函数定义仍只来自共享目录。TERN 已验证 AVG、INTEGRALAVG；TQTS 32867 尚未注册 INTEGRALAVG，当前仅展示经四个只读账户核验的 AVG。
+
+强 SQL 的 `multiStatement=true` 保留原 S+ 每次 1..8 条语句、共享时限与回执预算。共享目录按该入口生成 `statements` 模板；单语句模式仍生成 `sql` 模板。函数含义不因输入封装而改变。TQTS 原八题的整合回归由 `tqts-retained-mainline-20261211/gate` 完成 freeze/check/dispatch，不能与单项消融混记。

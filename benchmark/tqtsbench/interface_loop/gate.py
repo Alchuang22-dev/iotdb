@@ -115,6 +115,10 @@ def freeze(work, profile, parent, evaluator, selection, sealed, score_review, pr
     spec = read(profile)
     files = spec["files"]
     checks = spec["target"] + spec["preserve"]
+    for adapter in ("fs_tool_runner.py", "tool_runner.py"):
+        if adapter in files and "from function_catalog import" in (parent / adapter).read_text():
+            require({"function_catalog.py", "function-catalog.json"} <= set(files),
+                    "Snapshot must include shared function_catalog.py and function-catalog.json")
     require(files and len(files) == len(set(files)) and
             all(Path(f).name == f and f not in (".", "..") for f in files), "Invalid snapshot files")
     require(set(spec["allowed"]) <= set(files) and spec["entry"] in files and

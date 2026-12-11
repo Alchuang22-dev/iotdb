@@ -1,0 +1,418 @@
+{
+  "productions": {
+    "aggregate.count": {
+      "result": "observation counts",
+      "tree": {
+        "count": ["measurements", "path"]
+      },
+      "table": {
+        "count": ["measurement"]
+      }
+    },
+    "aggregate.reduce": {
+      "result": "grouped reductions",
+      "tree": {
+        "reduce": ["end_ms", "field", "group_by", "limit", "metrics", "offset", "order", "origin", "path", "rank_by", "start_ms", "step", "timezone", "top", "unit", "width", "windows"]
+      }
+    },
+    "aggregate.statistics": {
+      "result": "statistics by scope",
+      "tree": {
+        "stats": ["aggregates", "end_ms", "measurements", "path", "start_ms", "windows"]
+      },
+      "table": {
+        "stats": ["aggregates", "endMs", "measurement", "startMs", "tagName", "tagOperator", "tagValue"],
+        "stats/from/*": ["aggregates", "limit", "offset", "parts", "positions"],
+        "stats/window/fixed": ["aggregates", "endMs", "limit", "measurement", "offset", "order", "sortBy", "startMs", "tagName", "tagOperator", "tagValue", "top", "widthMs"],
+        "stats/window/explicit": ["aggregates", "limit", "measurement", "offset", "order", "sortBy", "tagName", "tagOperator", "tagValue", "top", "windows"]
+      }
+    },
+    "analyze.gaps": {
+      "result": "gap observations",
+      "tree": {
+        "gaps": ["end_ms", "field", "limit", "offset", "path", "start_ms", "windows"]
+      }
+    },
+    "analyze.period": {
+      "result": "ranked periods in samples",
+      "table": {
+        "segments/function/periodicity": ["detail", "endMs", "limit", "measurement", "offset", "startMs", "tagName", "tagOperator", "tagValue"]
+      }
+    },
+    "contract.describe": {
+      "result": "interface contract",
+      "tree": {
+        "help": []
+      },
+      "table": {
+        "help": [],
+        "segments": []
+      }
+    },
+    "inspect.attributes": {
+      "result": "filesystem attributes",
+      "tree": {
+        "stat": ["path"]
+      },
+      "table": {
+        "stat": []
+      }
+    },
+    "inspect.cadence": {
+      "result": "observed sample spacing",
+      "table": {
+        "stats/timeline/cadence": ["endMs", "limit", "measurement", "offset", "startMs", "tagName", "tagOperator", "tagValue"]
+      }
+    },
+    "inspect.kind": {
+      "result": "object type",
+      "tree": {
+        "file": ["path"]
+      },
+      "table": {
+        "file": []
+      }
+    },
+    "inspect.metadata": {
+      "result": "database metadata",
+      "tree": {
+        "meta": ["path"]
+      },
+      "table": {
+        "meta": []
+      }
+    },
+    "inspect.schema": {
+      "result": "column schema",
+      "tree": {
+        "schema": ["measurements", "path"]
+      },
+      "table": {
+        "schema": ["measurement"]
+      }
+    },
+    "interval.expand": {
+      "result": "inclusive event sample endpoints",
+      "table": {
+        "expand": ["coreEndMs", "coreStartMs", "detail", "endMs", "flatEndpoint", "limit", "measurement", "offset", "reversalPolicy", "startMs", "tagName", "tagOperator", "tagValue"]
+      }
+    },
+    "locate.change": {
+      "result": "adjacent sample pairs",
+      "table": {
+        "segments/function/adjacent_change": ["detail", "direction", "endMs", "limit", "measurement", "offset", "startMs", "tagName", "tagOperator", "tagValue"]
+      }
+    },
+    "locate.extreme": {
+      "result": "observed extreme per entity",
+      "tree": {
+        "extreme": ["end_ms", "field", "limit", "measurements", "mode", "offset", "path", "start_ms", "windows"]
+      },
+      "table": {
+        "segments/function/min_by": ["detail", "endMs", "limit", "measurement", "offset", "startMs", "tagName", "tagOperator", "tagValue"],
+        "segments/function/max_by": ["detail", "endMs", "limit", "measurement", "offset", "startMs", "tagName", "tagOperator", "tagValue"]
+      }
+    },
+    "locate.match": {
+      "result": "ranked matching intervals",
+      "table": {
+        "segments/function/match": ["detail", "endMs", "limit", "measurement", "offset", "refEndMs", "refStartMs", "startMs", "tagName", "tagOperator", "tagValue"]
+      }
+    },
+    "namespace.list": {
+      "result": "path entries",
+      "tree": {
+        "ls": ["path"],
+        "tree": ["max_depth", "path"]
+      },
+      "table": {
+        "ls": []
+      }
+    },
+    "namespace.search": {
+      "result": "matching paths",
+      "tree": {
+        "find": ["max_depth", "path", "pattern", "type"]
+      }
+    },
+    "read.samples": {
+      "result": "sample rows",
+      "tree": {
+        "cat": ["end_ms", "limit", "measurements", "offset", "path", "start_ms", "where"],
+        "head": ["end_ms", "limit", "measurements", "offset", "path", "start_ms"],
+        "tail": ["limit", "path"]
+      },
+      "table": {
+        "head": ["endMs", "limit", "measurement", "offset", "startMs", "tagName", "tagOperator", "tagValue"],
+        "cat": ["endMs", "limit", "measurement", "offset", "startMs", "tagName", "tagOperator", "tagValue"],
+        "tail": ["limit"],
+        "cat/from/*": ["limit", "offset", "positions"]
+      }
+    },
+    "text.join": {
+      "result": "joined lines",
+      "tree": {
+        "join": ["left_field", "paths", "right_field"]
+      }
+    },
+    "text.project": {
+      "result": "projected lines",
+      "tree": {
+        "cut": ["fields", "path"]
+      }
+    },
+    "text.search": {
+      "result": "matching lines",
+      "tree": {
+        "grep": ["path", "pattern"]
+      }
+    },
+    "text.size": {
+      "result": "byte count",
+      "tree": {
+        "wc": ["path"]
+      }
+    },
+    "text.zip": {
+      "result": "aligned lines",
+      "tree": {
+        "paste": ["paths"]
+      }
+    },
+    "window.condition": {
+      "result": "predicate runs",
+      "table": {
+        "stats/window/condition": ["aggregates", "endMs", "limit", "measurement", "neighbors", "offset", "op", "order", "sortBy", "startMs", "tagName", "tagOperator", "tagValue", "threshold", "top"]
+      }
+    },
+    "window.grid": {
+      "result": "window descriptors",
+      "tree": {
+        "windows": ["end_ms", "limit", "offset", "origin", "start_ms", "step", "timezone", "unit", "width"]
+      }
+    },
+    "window.session": {
+      "result": "inactivity-delimited intervals",
+      "tree": {
+        "sessions": ["end_ms", "field", "gap_ms", "limit", "offset", "path", "start_ms"]
+      },
+      "table": {
+        "stats/window/session": ["aggregates", "detail", "endMs", "gapMs", "limit", "measurement", "offset", "order", "sortBy", "startMs", "tagName", "tagOperator", "tagValue", "top"]
+      }
+    },
+    "window.sliding": {
+      "result": "complete sliding windows with scores",
+      "table": {
+        "stats/window/sliding": ["aggregates", "cadenceMs", "endMs", "limit", "measurement", "offset", "order", "sortBy", "startMs", "strideSamples", "tagName", "tagOperator", "tagValue", "top", "widthMs"]
+      }
+    },
+    "window.variation": {
+      "result": "variation cores or plateau intervals",
+      "table": {
+        "stats/window/variation": ["aggregates", "delta", "detail", "endMs", "form", "limit", "measurement", "offset", "order", "sortBy", "startMs", "tagName", "tagOperator", "tagValue", "top"]
+      }
+    }
+  },
+  "pageRules": {
+    "table": {
+      "segments": {"limit": "limit", "default": 1, "maximum": 500, "resume": "next_offset"},
+      "result_ref": {"selector": "cat/from/*", "triggerBytes": 8192, "sliceBytes": 4096, "scope": "source response in this session", "offset": "zero-based row or text fragment", "sourceCursor": "source_page.next_offset"}
+    }
+  },
+  "output": {"tree":"3e8ab0fe1b29de41490ac293208255edd16f737163bca31055be309d934ba867","table":"0d271fd9305b0dbbc2a17d647ae489edf688022661042fc520d6e69c16fd2741"},
+  "compatibility": {
+    "table": {
+      "boundary": "expand",
+      "cadence": "stats/timeline/cadence",
+      "rolling": "stats/window/sliding",
+      "runs": "stats/window/condition",
+      "segments/function/lag": "segments/function/adjacent_change",
+      "segments/function/variation": "stats/window/variation",
+      "segments/function/session": "stats/window/session"
+    },
+    "tree": {}
+  },
+  "types": {
+    "table": {
+      "startMs": {"oneOf": [{"type": "integer"}, {"type": "string"}]},
+      "endMs": {"oneOf": [{"type": "integer"}, {"type": "string"}]},
+      "measurement": {"type": "string"},
+      "limit": {"type": "integer"},
+      "offset": {"type": "integer"},
+      "tagName": {"type": "string"},
+      "tagOperator": {"type": "string", "enum": ["eq", "is-null", "neq", "not-null", "regexp"]},
+      "tagValue": {"type": "string"},
+      "detail": {"type": "boolean"},
+      "refStartMs": {"oneOf": [{"type": "integer"}, {"type": "string"}]},
+      "refEndMs": {"oneOf": [{"type": "integer"}, {"type": "string"}]},
+      "direction": {"type": "string", "enum": ["fall", "rise"]},
+      "form": {"type": "string", "enum": ["core", "high_plateau", "low_plateau", "plateau"]},
+      "delta": {"type": "number"},
+      "gapMs": {"type": "integer"},
+      "coreStartMs": {"oneOf": [{"type": "integer"}, {"type": "string"}]},
+      "coreEndMs": {"oneOf": [{"type": "integer"}, {"type": "string"}]},
+      "widthMs": {"type": "integer"},
+      "cadenceMs": {"type": "integer"},
+      "strideSamples": {"type": "integer"},
+      "order": {"type": "string", "enum": ["asc", "desc"]},
+      "top": {"type": "integer"},
+      "neighbors": {"type": "string", "enum": ["both", "predecessor", "successor"]},
+      "op": {"type": "string", "enum": ["eq", "ge", "gt", "le", "lt", "ne"]},
+      "threshold": {"type": "string"},
+      "windows": {"type": "array", "items": {"type": "array", "items": {"oneOf": [{"type": "integer"}, {"type": "string"}]}}},
+      "aggregates": {"type": "array", "items": {"type": "string", "enum": ["avg", "count", "first", "last", "max", "max_at", "median", "min", "min_at", "range", "sample_count", "sum", "var_samp"]}},
+      "from": {"type": "string"},
+      "positions": {"type": "array", "items": {"type": "integer"}},
+      "parts": {"type": "integer"},
+      "reversalPolicy": {"type": "string", "enum": ["bridge_short", "stop"]},
+      "flatEndpoint": {"type": "string", "enum": ["exclude", "include"]},
+      "sortBy": {"type": "string"}
+    },
+    "tree": {
+      "field": {"type": "string"},
+      "gap_ms": {"type": "integer"},
+      "mode": {"type": "string", "enum": ["max", "min"]},
+      "origin": {"type": "string"},
+      "width": {"type": "integer"},
+      "step": {"type": "integer"},
+      "unit": {"type": "string", "enum": ["day", "month", "ms"]},
+      "timezone": {"type": "string"},
+      "metrics": {"type": "array", "items": {"type": "string", "enum": ["avg", "count", "delta", "elapsed_ms", "first", "last", "max", "min", "rate_per_ms", "sum"]}},
+      "group_by": {"type": "string", "enum": ["entity", "pooled"]},
+      "rank_by": {"type": "string"},
+      "order": {"type": "string", "enum": ["asc", "desc"]},
+      "top": {"type": "integer"},
+      "path": {"type": "string"},
+      "paths": {"type": "array", "items": {"type": "string"}},
+      "where": {"type": "object", "additionalProperties": false, "properties": {"field": {"type": "string", "required": true}, "op": {"type": "string", "enum": ["eq", "ge", "gt", "in", "le", "lt", "ne"], "required": true}, "values": {"type": "array", "items": {"type": "number"}, "required": true}}},
+      "measurements": {"type": "array", "items": {"type": "string"}},
+      "start_ms": {"type": "integer"},
+      "end_ms": {"type": "integer"},
+      "limit": {"type": "integer"},
+      "offset": {"type": "integer"},
+      "aggregates": {"type": "array", "items": {"type": "string", "enum": ["avg", "count", "first", "last", "max", "max_time", "median", "min", "min_time", "null_count", "sum"]}},
+      "windows": {"type": "array", "items": {"type": "object", "properties": {"start_ms": {"type": "integer", "required": true}, "end_ms": {"type": "integer", "required": true}}, "additionalProperties": false}},
+      "max_depth": {"type": "integer"},
+      "pattern": {"type": "string"},
+      "type": {"type": "string", "enum": ["d", "f"]},
+      "fields": {"type": "string"},
+      "left_field": {"type": "integer"},
+      "right_field": {"type": "integer"}
+    }
+  },
+  "limits": {
+    "table": {
+      "commands": 14,
+      "fields": 37,
+      "bindings": 188,
+      "choices": 65
+    },
+    "tree": {
+      "commands": 23,
+      "fields": 31,
+      "bindings": 95,
+      "choices": 64
+    }
+  },
+  "durationRanking": {"selectors": ["stats/window/variation", "stats/window/session"], "sortBy": "duration_ms", "orders": ["asc", "desc"], "defaultOrder": "desc", "ties": ["core_duration_ms desc", "first_time asc"]},
+  "windowRules": {
+    "fixed": {
+      "shape": ["endMs", "startMs", "widthMs"],
+      "required": ["endMs", "startMs", "widthMs"],
+      "aggregates": ["avg", "count", "first", "last", "max", "max_at", "median", "min", "min_at", "sum"]
+    },
+    "explicit": {
+      "shape": ["windows"],
+      "required": ["windows"],
+      "aggregates": ["avg", "count", "first", "last", "max", "max_at", "median", "min", "min_at", "sum"]
+    },
+    "sliding": {
+      "shape": ["cadenceMs", "endMs", "startMs", "strideSamples", "widthMs"],
+      "required": ["aggregates", "cadenceMs", "measurement", "widthMs"],
+      "aggregates": ["avg", "range", "var_samp"]
+    },
+    "condition": {
+      "shape": ["endMs", "neighbors", "op", "startMs", "threshold"],
+      "required": ["measurement", "op", "threshold"],
+      "aggregates": ["sample_count"]
+    },
+    "variation": {
+      "shape": ["delta", "detail", "endMs", "form", "startMs"],
+      "required": ["measurement"],
+      "aggregates": ["sample_count"]
+    },
+    "session": {
+      "shape": ["detail", "endMs", "gapMs", "startMs"],
+      "required": ["gapMs", "measurement"],
+      "aggregates": ["sample_count"]
+    }
+  },
+  "axes": {
+    "table": {
+      "startMs": "scope.start",
+      "endMs": "scope.end",
+      "measurement": "field.single",
+      "limit": "page.limit",
+      "offset": "page.offset",
+      "tagName": "tag.name",
+      "tagOperator": "tag.operator",
+      "tagValue": "tag.value",
+      "detail": "output.detail",
+      "refStartMs": "reference.start",
+      "refEndMs": "reference.end",
+      "direction": "change.direction",
+      "form": "variation.form",
+      "delta": "variation.tolerance",
+      "gapMs": "session.gap_ms",
+      "coreStartMs": "core.start",
+      "coreEndMs": "core.end",
+      "widthMs": "window.width_ms",
+      "cadenceMs": "grid.cadence_ms",
+      "strideSamples": "window.stride_samples",
+      "order": "rank.order",
+      "top": "rank.top",
+      "neighbors": "run.neighbors",
+      "op": "predicate.operator",
+      "threshold": "predicate.threshold",
+      "windows": "scope.windows",
+      "aggregates": "statistics.selection",
+      "from": "reference.page",
+      "positions": "reference.positions",
+      "parts": "reference.parts",
+      "reversalPolicy": "core.reversal",
+      "flatEndpoint": "core.flat_endpoint",
+      "sortBy": "rank.key"
+    },
+    "tree": {
+      "field": "field.single",
+      "gap_ms": "session.gap_ms",
+      "mode": "extreme.direction",
+      "origin": "grid.origin",
+      "width": "grid.width_in_unit",
+      "step": "grid.step_in_unit",
+      "unit": "grid.unit",
+      "timezone": "grid.timezone",
+      "metrics": "reduction.metrics",
+      "group_by": "reduction.grain",
+      "rank_by": "rank.key",
+      "order": "rank.order",
+      "top": "rank.top",
+      "path": "object.path",
+      "paths": "object.paths",
+      "where": "predicate.numeric",
+      "measurements": "field.projection",
+      "start_ms": "scope.start",
+      "end_ms": "scope.end",
+      "limit": "page.limit",
+      "offset": "page.offset",
+      "aggregates": "statistics.selection",
+      "windows": "scope.windows",
+      "max_depth": "traversal.depth",
+      "pattern": "search.pattern",
+      "type": "object.kind",
+      "fields": "csv.fields",
+      "left_field": "join.left_field",
+      "right_field": "join.right_field"
+    }
+  }
+}

@@ -64,7 +64,7 @@ class GrammarTest(unittest.TestCase):
         paging = json.loads((directory / "match-page-merge.json").read_text())
         merged = self.merge(cadence_tree, paging)
         self.assertEqual(merged.returncode, 0, merged.stderr)
-        for name in ["plateau-form-merge", "duration-order-merge", "adjacent-change-merge", "indexed-result-merge"]:
+        for name in ["plateau-form-merge", "duration-order-merge", "adjacent-change-merge", "indexed-result-merge", "registered-functions-merge"]:
             parent_tree = self.put("parent.json", json.loads(merged.stdout))
             if name == "adjacent-change-merge":
                 rename_parent = self.put("rename-parent.json", json.loads(merged.stdout))
@@ -117,7 +117,7 @@ class GrammarTest(unittest.TestCase):
         result = self.merge(self.registry,p)
         self.assertEqual(result.returncode,0,result.stderr)
         target = self.put("merged.json", json.loads(result.stdout))
-        for name in ("fs-discovery-tools.mjs","fs_tool_runner.py","tool_runner.py"):
+        for name in ("fs-discovery-tools.mjs","fs_tool_runner.py","tool_runner.py","function_catalog.py","function-catalog.json"):
             shutil.copy(HERE.parent/name,self.tmp/name)
         cmd = ["node",str(self.tool),"verify",str(target),"tree",str(self.tmp/"fs-discovery-tools.mjs")]
         self.assertNotEqual(subprocess.run(cmd,capture_output=True).returncode,0)
@@ -130,7 +130,7 @@ class GrammarTest(unittest.TestCase):
     def test_round_rejects_unmerged_command_and_cross_command_field(self):
         snapshot = self.tmp / "src"
         snapshot.mkdir()
-        files = ["fs-discovery-tools.mjs", "fs_tool_runner.py", "tool_runner.py", "run.py"]
+        files = ["fs-discovery-tools.mjs", "fs_tool_runner.py", "tool_runner.py", "function_catalog.py", "function-catalog.json", "run.py"]
         for name in files[:-1]:
             shutil.copy(HERE.parent / name, snapshot / name)
         (snapshot / "run.py").write_text("pass\n")
@@ -143,6 +143,9 @@ class GrammarTest(unittest.TestCase):
         work.mkdir()
         args = (work,self.put("profile",spec),snapshot,check,self.put("selection",{"selected":[{"id":"q"}]}),
                 self.put("sealed",{"heldout_ids_only":["hold"]}),self.put("review",{"strict_score_holds":[]}))
+        incomplete = dict(spec, files=[f for f in files if f != "function-catalog.json"])
+        with self.assertRaisesRegex(ValueError, "Snapshot must include"):
+            gate.freeze(work, self.put("incomplete-profile", incomplete), *args[2:])
         with self.assertRaisesRegex(ValueError,"proposal"):
             gate.freeze(*args)
         p = dict(self.proposal,profile="tree",production="read.samples",selector="cat",trace=["q#call"])
@@ -157,8 +160,11 @@ class GrammarTest(unittest.TestCase):
         plugin.write_text(text)
         runner = snapshot / files[1]
         original = runner.read_text()
-        runner.write_text(original.replace('if cmd == "cat":\n        allowed.add("where")',
-                                           'if cmd in {"cat","tail"}:\n        allowed.add("where")'))
+        needle = 'if cmd == "cat" or (cmd == "stats" and "registered-stats" in features):'
+        self.assertIn(needle, original)
+        mutated = original.replace(needle, 'if cmd in {"cat", "tail"} or (cmd == "stats" and "registered-stats" in features):')
+        self.assertNotEqual(mutated, original)
+        runner.write_text(mutated)
         self.assertEqual(gate.check(work,state,spec,snapshot),1)
         with self.assertRaises(ValueError):
             gate.dispatch(work,state,spec,2)

@@ -1,0 +1,14 @@
+{
+  "base": "8c0316d5de6a6c23a45aa87e9587be7b580dce8278c6e6490654077df491ebbc",
+  "profile": "tree",
+  "production": "aggregate.statistics",
+  "selector": "stats",
+  "trace": [
+    "504#call_00_mvVnm452G1flTfiqNapi7481",
+    "278#call_00_P00AW8sMPTZ6OQBxrSGi9094"
+  ],
+  "existing": "Tree stats and existing file discovery; SQL and FS share underlying AVG/INTEGRALAVG",
+  "gap": "Retained function discovery was not recorded in grammar and snapshot dependencies",
+  "preserve": "Existing command roots, defaults, per-installation capability filtering, function meaning and same-condition results",
+  "action": "register_functions"
+}

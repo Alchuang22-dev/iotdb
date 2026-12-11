@@ -29,12 +29,26 @@ def check(tree, profile, adapter_dir):
     sys.path.insert(0, str(adapter_dir))
     if profile == "tree":
         import fs_tool_runner as adapter
-        features = {"temporal", "extreme", "grid", "reduce"}
+        features = set(tree.get("features", {}).get("tree", ["temporal", "extreme", "grid", "reduce"]))
         actual = {cmd: adapter.allowed_parameters(cmd, features) - {"command"}
                   for cmd in adapter.enabled_commands(features)}
         for cmd in sorted(bindings.keys() | actual.keys()):
             if actual.get(cmd) != bindings.get(cmd):
                 raise ValueError(f"{cmd} parameter bindings differ: {actual.get(cmd)} vs {bindings.get(cmd)}")
+        if "registered-stats" in features:
+            from function_catalog import function_entries
+            shared = function_entries("fs")
+            directory = adapter.function_directory({"command":"find", "path":"/@functions", "pattern":"", "max_depth":1})
+            if directory["rows"] != shared:
+                raise ValueError("Function directory differs from the shared catalog")
+            for entry in shared:
+                adapter.build_command(dict(entry["template"], path="/root/dev/d", measurements=["x"]), "dev", features)
+            for depth in [0, 13, True]:
+                try:
+                    adapter.function_directory({"command":"find", "path":"/@functions", "max_depth":depth})
+                except ValueError:
+                    continue
+                raise ValueError("Function directory accepts invalid find depth")
         return
     import tool_adapter as adapter
     if "segments" in tree.get("pageRules", {}).get(profile, {}):
