@@ -709,7 +709,7 @@ def execute_request(request):
     if arm == "filesystem" and "progressiveExpansion" in request:
         expected_keys.add("progressiveExpansion")
     if arm == "filesystem":
-        expected_keys.update(key for key in ("segmentFunctions","segmentRouting","unifiedWindows") if key in request)
+        expected_keys.update(key for key in ("segmentFunctions","segmentRouting","unifiedWindows","numericRowFilters") if key in request)
     if arm == "filesystem" and "shapeBoundary" in request:
         expected_keys.add("shapeBoundary")
     if arm == "filesystem" and "coreExpansion" in request:
@@ -834,6 +834,9 @@ def execute_request(request):
             predicate_runs and not structured_pages
         ):
             raise ValueError("predicateRuns requires a boolean and structured pages")
+        numeric_row_filters = request.get("numericRowFilters", False)
+        if type(numeric_row_filters) is not bool:
+            raise ValueError("numericRowFilters must be a boolean")
         if type(filtered_stats) is not bool:
             raise ValueError("filteredStats must be a boolean")
         if compact_pages and not structured_pages:
@@ -843,6 +846,7 @@ def execute_request(request):
             fixed_path,
             database,
             filtered_stats=filtered_stats,
+            numeric_row_filters=numeric_row_filters,
             predicate_runs=predicate_runs,
             rolling_windows=rolling_windows,
             sampling_cadence=sampling_cadence,
@@ -884,6 +888,7 @@ def execute_request(request):
                 database,
                 max_limit=MAX_PAGE_LIMIT + 1 + int(preceding),
                 filtered_stats=filtered_stats,
+                numeric_row_filters=numeric_row_filters,
                 predicate_runs=predicate_runs,
                 rolling_windows=rolling_windows,
                 sampling_cadence=sampling_cadence,

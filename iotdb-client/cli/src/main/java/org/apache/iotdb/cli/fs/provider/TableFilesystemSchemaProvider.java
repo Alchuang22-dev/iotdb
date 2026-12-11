@@ -21,6 +21,7 @@ package org.apache.iotdb.cli.fs.provider;
 
 import org.apache.iotdb.cli.fs.FsRowRenderer;
 import org.apache.iotdb.cli.fs.command.FilesystemCommand;
+import org.apache.iotdb.cli.fs.command.NumericFilter;
 import org.apache.iotdb.cli.fs.command.ReadOptions;
 import org.apache.iotdb.cli.fs.command.ReductionOptions;
 import org.apache.iotdb.cli.fs.command.TemporalOptions;
@@ -38,6 +39,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public class TableFilesystemSchemaProvider implements FilesystemSchemaProvider {
 
@@ -169,6 +171,10 @@ public class TableFilesystemSchemaProvider implements FilesystemSchemaProvider {
 
   @Override
   public List<SqlRow> stats(FsPath path, ReadOptions options) throws SQLException {
+    if (options.getAggregates().contains("integralavg") || options.getNumericFilter() != null)
+      throw new IllegalArgumentException(
+          org.apache.iotdb.cli.i18n.FsReadMessages
+              .EXCEPTION_THE_INTEGRALAVG_BINDING_AND_STATS_NUMERIC_PREDICATES_REQUIRE_TREE_MODE_2FB05E6D);
     TableFileRef file = tableFile(path);
     return FsStatistics.scan(
         model(),
@@ -248,7 +254,8 @@ public class TableFilesystemSchemaProvider implements FilesystemSchemaProvider {
     TableFileRef file = tableFile(path);
     String direction = descending ? " DESC" : " ASC";
     StringBuilder order = new StringBuilder(" ORDER BY time").append(direction);
-    for (FsColumn column : columns(file)) {
+    List<FsColumn> schema = columns(file);
+    for (FsColumn column : schema) {
       if ("TAG".equals(column.getCategory())) {
         order
             .append(", ")
@@ -257,7 +264,28 @@ public class TableFilesystemSchemaProvider implements FilesystemSchemaProvider {
             .append(descending ? " NULLS FIRST" : " NULLS LAST");
       }
     }
-    executor.scan("SELECT * FROM " + file.toTablePath() + options.timePredicate() + order, visitor);
+    String predicate = options.timePredicate();
+    NumericFilter filter = options.getNumericFilter();
+    if (filter != null) {
+      for (String field : filter.getFields()) {
+        boolean numeric =
+            schema.stream()
+                .anyMatch(
+                    column ->
+                        column.getName().equals(field)
+                            && "FIELD".equals(column.getCategory())
+                            && Set.of("INT32", "INT64", "FLOAT", "DOUBLE")
+                                .contains(column.getDataType()));
+        if (!numeric)
+          throw new IllegalArgumentException(
+              String.format(
+                  org.apache.iotdb.cli.i18n.TableWhereMessages
+                      .EXCEPTION_WHERE_FIELD_MUST_NAME_A_NUMERIC_FIELD_COLUMN_ARG_98545873,
+                  field));
+      }
+      predicate += (predicate.isEmpty() ? " WHERE " : " AND ") + filter.tableCondition();
+    }
+    executor.scan("SELECT * FROM " + file.toTablePath() + predicate + order, visitor);
   }
 
   private List<SqlRow> read(

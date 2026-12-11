@@ -19,10 +19,61 @@ import json
 import tempfile
 import unittest
 
-from fs_tool_runner import PAGED, build_command, command_failed, execute, filesystem_page, help_text, resource_metrics
+from fs_tool_runner import PAGED, build_command, command_failed, execute, filesystem_page, function_directory, help_text, resource_metrics
+from fs_tool_runner import stats_scope_receipt
 
 
 class FsBoundaryTest(unittest.TestCase):
+    def test_stats_scope_preserves_results_and_distinguishes_window_grain(self):
+        args = {"command": "stats", "where": {"field": "humidity", "op": "gt", "values": [80]}}
+        row = {"object": "root.db.device", "field": "humidity", "avg": 89.5,
+               "stats_source": "scan", "data_type": "DOUBLE"}
+        payload = {"stdout": json.dumps(row), "is_error": False, "truncated": False}
+        result = stats_scope_receipt(args, payload)
+        self.assertEqual({k: result[k] for k in payload}, payload)
+        self.assertEqual(result["aggregation"]["statistics"], ["avg"])
+        self.assertEqual(result["aggregation"]["measurements"], ["humidity"])
+        self.assertEqual(result["aggregation"]["where_before_aggregation"], args["where"])
+        self.assertIn("full filtered range", result["aggregation"]["grain"])
+        windows = [{"start_ms": 0, "end_ms": 10}, {"start_ms": 10, "end_ms": 20}]
+        result = stats_scope_receipt(dict(args, windows=windows), payload)
+        self.assertEqual(result["aggregation"]["time"], windows)
+        self.assertIn("supplied window", result["aggregation"]["grain"])
+        self.assertEqual(stats_scope_receipt(args, dict(payload, stdout=""))["aggregation"]["result_rows"], 0)
+        for changed in (dict(payload, truncated=True), dict(payload, is_error=True),
+                        dict(payload, stdout="broken")):
+            self.assertEqual(stats_scope_receipt(args, changed), changed)
+
+    def test_function_find_uses_the_ordinary_find_depth_contract(self):
+        catalog = {"command": "find", "path": "/@functions", "pattern": "weighted"}
+        ordinary = dict(catalog, path="/root/weather")
+        expected = function_directory(catalog)
+        for depth in (1, 4, 6, 12):
+            self.assertEqual(function_directory(dict(catalog, max_depth=depth)), expected)
+            self.assertIn(f"-maxdepth {depth}", build_command(dict(ordinary, max_depth=depth), "weather"))
+        self.assertIn("-maxdepth 6", build_command(ordinary, "weather"))
+        for depth in (0, 13, 4.0, True, "4", None):
+            with self.assertRaises(ValueError) as native_error:
+                build_command(dict(ordinary, max_depth=depth), "weather")
+            with self.assertRaises(ValueError) as catalog_error:
+                function_directory(dict(catalog, max_depth=depth))
+            self.assertEqual(str(catalog_error.exception), str(native_error.exception))
+        with self.assertRaises(ValueError):
+            function_directory(dict(catalog, command="ls", max_depth=1))
+
+    def test_registered_stats_and_semantic_lookup_share_the_same_call_form(self):
+        query = {"command": "find", "path": "/@functions", "pattern": "time-weighted average"}
+        rows = function_directory(query)["rows"]
+        self.assertEqual([row["name"] for row in rows], ["INTEGRALAVG"])
+        args = dict(rows[0]["template"], path="/root/weather/device", measurements=["wind"],
+                    where={"field": "wind", "op": "gt", "values": [8]})
+        cmd = build_command(args, "weather", ["registered-stats"])
+        self.assertIn("--aggregates integralavg", cmd)
+        self.assertIn("--numeric wind:gt:8", cmd)
+        with self.assertRaises(ValueError):
+            build_command(args, "weather", [])
+        self.assertEqual(function_directory(dict(query, pattern="arithmetic mean"))["rows"][0]["name"], "AVG")
+
     def test_rejects_local_paths_other_databases_and_sql_escape(self):
         for request in [
             {"command": "cat", "path": "/etc/passwd"},

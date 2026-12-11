@@ -176,7 +176,7 @@ public final class FilesystemCommandHelp {
         "count /db1/table1.csv -f ndjson");
     add(
         "cat",
-        "cat [-n count] " + READ + " [--numeric field:op:value[,value...]] [path ...]",
+        "cat [-n count] " + READ + " [--numeric field:op:values[@field:op:values...]] [path ...]",
         FsHelpMessages.CAT,
         "cat /db1/table1.csv -f csv\n  cat -- -report.csv");
     add(

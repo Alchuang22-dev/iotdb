@@ -486,6 +486,7 @@ export async function apply(ctx, rawConfig = {}) {
     coreExpansion: booleanConfig(rawConfig, "coreExpansion", false),
     rollingWindows: booleanConfig(rawConfig, "rollingWindows", false),
     predicateRuns: booleanConfig(rawConfig, "predicateRuns", false),
+    numericRowFilters: booleanConfig(rawConfig, "numericRowFilters", false),
     filteredStats: booleanConfig(rawConfig, "filteredStats", false),
     runner: requiredString(rawConfig, "runner"),
     executable: requiredString(rawConfig, "executable"),
@@ -521,6 +522,14 @@ export async function apply(ctx, rawConfig = {}) {
   }
   const sql = config.arm === "sql";
   const toolName = sql ? "iotdb_sql" : "iotdb_fs";
+  const numericLeaf = {
+    type: "object", additionalProperties: false,
+    properties: {
+      field: {type: "string", required: true},
+      op: {type: "string", required: true, enum: ["eq","ne","gt","ge","lt","le","in"]},
+      values: {type: "array", required: true, items: {type: "number"}},
+    },
+  };
   const parameters = sql
     ? {
         sql: {
@@ -538,6 +547,12 @@ export async function apply(ctx, rawConfig = {}) {
           description:
             "Read-only operation. Use help with no other parameters to receive the complete contract.",
         },
+        ...(config.numericRowFilters ? {where: {
+          description: "Numeric filter on raw cat. Use one leaf or all leaves on the same row.",
+          oneOf: [numericLeaf, {type: "object", additionalProperties: false, properties: {
+            all: {type: "array", required: true, items: numericLeaf},
+          }}],
+        }} : {}),
         startMs: {
           oneOf: [{ type: "integer" }, { type: "string" }],
           description: "Inclusive lower bound: UTC datetime string (YYYY-MM-DD HH:MM:SS or ISO with Z), or epoch milliseconds. Omit for no lower bound.",
@@ -830,6 +845,7 @@ export async function apply(ctx, rawConfig = {}) {
                 if (Buffer.byteLength(compact) < Buffer.byteLength(text)) text = compact;
               }
             }
+            if (args.where) text = JSON.stringify({...JSON.parse(text), where: args.where});
             if (resultPages && Buffer.byteLength(text) > INDEX_THRESHOLD)
               text = resultPages.index(text, value.page, false);
             return [{ type: "text", text }];
@@ -882,6 +898,7 @@ export async function apply(ctx, rawConfig = {}) {
                 structuredPages: config.structuredPages,
                 compactPages: config.compactPages,
                 filteredStats: config.filteredStats,
+                ...(config.numericRowFilters ? {numericRowFilters:true} : {}),
                 ...(config.samplingCadence ? { samplingCadence: true } : {}),
                 ...(config.rollingWindows ? { rollingWindows: true } : {}),
                 ...(config.progressiveExpansion ? { progressiveExpansion: true } : {}),
@@ -893,6 +910,8 @@ export async function apply(ctx, rawConfig = {}) {
                 parameters: args,
               }),
         };
+        if (args.where !== undefined && (!config.numericRowFilters || args.command !== "cat" || args.from !== undefined))
+          throw fsError("unsupported_parameter", "validate", "where requires a raw cat request with numeric row filtering enabled.");
         if (resultPages && typeof args.from === "string" && args.from.startsWith("r_")) {
           return resultPages.read(args);
         }
@@ -920,6 +939,8 @@ export async function apply(ctx, rawConfig = {}) {
           candidatePages.attach(args, response.page);
           if (args.command === "help") response.stdout += "\n" + referenceHelp + "\n";
         }
+        if (config.numericRowFilters && args.command === "help")
+          response.stdout += "\nRaw cat accepts where={field,op,values} or {all:[leaf,...]}. All comparisons apply to the same row before projection and paging. Use one finite number for eq/ne/gt/ge/lt/le, or 1..64 for in.\n";
         if (resultPages && args.command === "help")
           response.stdout += "\nLong results include page_offsets and a result_ref. Use cat(from=result_ref, offset=page_offset) to read cached rows or text; source_page.next_offset continues the original query.\n";
         const { artifactDirectory: _artifactDirectory, ...modelValue } = response;

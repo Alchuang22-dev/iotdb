@@ -243,6 +243,18 @@ class CommandValidationTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_command(command, "filesystem", DATABASE)
 
+    def test_raw_cat_row_conjunction_uses_validated_leaves(self):
+        first = {"field": "pressure", "op": "ge", "values": [10]}
+        second = {"field": "temperature", "op": "in", "values": [1, 2]}
+        def build(command, where):
+            return build_typed_filesystem_command({"command": command, "where": where}, PATH, DATABASE, numeric_row_filters=True)
+        self.assertIn("--numeric pressure:ge:10@temperature:in:1,2", build("cat", {"all": [first, second]}))
+        self.assertIn("--numeric pressure:ge:10", build("cat", first))
+        with self.assertRaisesRegex(ValueError, r"where.all\[1\]"):
+            build("cat", {"all": [first, {"all": [second]}]})
+        with self.assertRaises(ValueError):
+            build("stats", {"all": [first]})
+
     def test_typed_filesystem_parameters_render_a_scoped_command(self):
         command = build_typed_filesystem_command(
             {

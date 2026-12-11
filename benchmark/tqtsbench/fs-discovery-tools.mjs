@@ -22,6 +22,9 @@ export const inject = ['tools'];
 export async function apply(ctx, config) {
   const { defineTool } = await import(config.toolsModule);
   const features = new Set(config.features ?? []);
+  const functionDiscovery = (config.udfCapabilityHint ?? true) && features.has('registered-stats')
+    ? ' FS also exposes registered database UDFs. Find available functions by meaning with find(path="/@functions", pattern="<operation>"); returned templates specify how to call them.'
+    : '';
   const temporal = features.has('temporal'), extreme = features.has('extreme'), grid = features.has('grid'), reduce = features.has('reduce');
   const commands = ['help','ls','find','tree','schema','meta','stats','count','cat','head','tail','stat','file','grep','cut','paste','join','wc', ...(temporal ? ['gaps','sessions'] : []), ...(extreme ? ['extreme'] : []), ...(grid ? ['windows'] : []), ...(reduce ? ['reduce'] : [])];
   let calls = 0;
@@ -29,7 +32,7 @@ export async function apply(ctx, config) {
     ctx.tools.register(defineTool({
       name: kind === 'fs' ? 'iotdb_fs' : 'dataset_context',
       description: kind === 'fs'
-        ? 'Execute a native read-only IoTDB Tree FS command in the assigned database. Use help for full typed parameters and return contract. No SQL escape or local files. Read results are structured pages; statistics are native FS scan statistics. Only existing FS capabilities are exposed.'
+        ? 'Execute a native read-only IoTDB Tree FS command in the assigned database. Use help for full typed parameters and return contract. No SQL escape or local files. Read results are structured pages; statistics are native FS scan statistics. Only existing FS capabilities are exposed.' + functionDiscovery
         : 'Retrieve original benchmark public dataset documentation on demand. This contains field meanings, units, device mappings, time conventions and dialect notes, never questions or answers. Results are scalar entries with JSON-pointer paths. Start with query or pointer=/database; use a returned parent pointer to inspect a related record. query is a case-insensitive literal substring; empty query matches all. Follow next_offset with identical query/pointer.',
       parameters: kind === 'fs' ? {
         command: { type: 'string', enum: commands, required: true, description: 'Native read-only FS operation. Call help for the complete parameter and return contract.' },
@@ -52,7 +55,7 @@ export async function apply(ctx, config) {
         } : {}),
         path: { type: 'string', description: 'Not used for windows. Absolute virtual path inside assigned /root/database. Default assigned root. No local paths or .csv suffix for Tree model.' },
         paths: { type: 'array', items: { type: 'string' }, description: 'For paste (2..8) or join (exactly 2) only; absolute virtual paths.' },
-        where: { type: 'object', additionalProperties: false, description: 'Device cat: numeric measurement condition before projection and pagination.', properties: {
+        where: { type: 'object', additionalProperties: false, description: features.has('registered-stats') ? 'Device cat/stats: numeric condition before reading or aggregation.' : 'Device cat: numeric measurement condition before projection and pagination.', properties: {
           field: { type: 'string', required: true },
           op: { type: 'string', enum: ['eq', 'ne', 'lt', 'le', 'gt', 'ge', 'in'], required: true },
           values: { type: 'array', items: { type: 'number' }, required: true, description: 'One number, or 1..64 alternatives for in.' },
@@ -62,7 +65,7 @@ export async function apply(ctx, config) {
         end_ms: { type: 'integer', description: 'Inclusive epoch-ms upper bound; stats/cat/head' + (temporal || extreme ? ' and enabled analysis commands; see help.' : ' only.') },
         limit: { type: 'integer', description: 'cat/head/tail page size 1..2000; defaults 200/200/10.' + (temporal || extreme ? ' Also output-row page size for enabled analysis commands, default200.' : '') },
         offset: { type: 'integer', description: 'cat/head row offset >=0; follow next_offset with identical filters.' + (temporal || extreme ? ' Also output-row offset for enabled analysis commands.' : '') },
-        aggregates: { type: 'array', items: { type: 'string', enum: ['count','min','max','sum','avg','median','first','last','min_time','max_time','null_count'] }, description: 'stats only; omit for all native statistics including first/last and timeline min_time/max_time.' },
+        aggregates: { type: 'array', items: features.has('registered-stats') ? { type: 'string' } : { type: 'string', enum: ['count','min','max','sum','avg','median','first','last','min_time','max_time','null_count'] }, description: 'stats only; omit for all native statistics including first/last and timeline min_time/max_time.' },
         windows: { type: 'array', items: { type: 'object', properties: { start_ms: { type: 'integer', required: true }, end_ms: { type: 'integer', required: true } }, additionalProperties: false }, description: 'stats' + (temporal ? '/gaps' : '') + (extreme ? '/extreme' : '') + (reduce ? '/reduce' : '') + ': 1..256 inclusive epoch-ms windows, mutually exclusive with top-level start_ms/end_ms. One scan per device; output includes window_index/start/end. Overlap and duplicates allowed.' },
         max_depth: { type: 'integer', description: 'find/tree recursion depth 1..12, defaults 6/3.' },
         pattern: { type: 'string', description: 'find filename glob or grep regular expression; up to 256 chars, no command separators or quotes.' },

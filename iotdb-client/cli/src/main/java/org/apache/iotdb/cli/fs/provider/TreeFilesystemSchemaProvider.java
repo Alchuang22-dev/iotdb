@@ -19,6 +19,7 @@
 
 package org.apache.iotdb.cli.fs.provider;
 
+import org.apache.iotdb.cli.fs.FsRowReader;
 import org.apache.iotdb.cli.fs.command.NumericFilter;
 import org.apache.iotdb.cli.fs.command.ReadOptions;
 import org.apache.iotdb.cli.fs.command.ReductionOptions;
@@ -173,8 +174,12 @@ public class TreeFilesystemSchemaProvider implements FilesystemSchemaProvider {
 
   private List<SqlRow> collectStatistics(FsPath path, boolean count, ReadOptions options)
       throws SQLException {
+    List<SqlRow> schema = rawSchema(path);
+    ReadOptions readOptions = options == null ? ReadOptions.defaults() : options;
+    String predicate = rowPredicate(schema, path, readOptions);
+    boolean integral = readOptions.getAggregates().contains("integralavg");
     Map<String, List<FsColumn>> devices = new LinkedHashMap<>();
-    for (SqlRow row : rawSchema(path)) {
+    for (SqlRow row : schema) {
       Path series = new Path(row.get("Timeseries"), true);
       devices
           .computeIfAbsent(series.getDeviceString(), ignored -> new ArrayList<>())
@@ -182,23 +187,74 @@ public class TreeFilesystemSchemaProvider implements FilesystemSchemaProvider {
     }
     List<SqlRow> result = new ArrayList<>();
     for (Map.Entry<String, List<FsColumn>> device : devices.entrySet()) {
-      // Retain all measurements in the raw scan: null_count uses the device union timeline.
-      ReadOptions readOptions = options == null ? ReadOptions.defaults() : options;
-      RowNormalizer normalizer = new RowNormalizer(true);
-      result.addAll(
-          FsStatistics.scan(
-              model(),
-              device.getKey(),
-              device.getValue(),
-              readOptions,
-              count,
-              visitor ->
-                  executor.scan(
-                      "SELECT * FROM "
-                          + device.getKey()
-                          + readOptions.timePredicate()
-                          + " ORDER BY time ASC",
-                      row -> visitor.visit(normalizer.apply(row)))));
+      List<SqlRow> stats = new ArrayList<>();
+      if (!integral || readOptions.getAggregates().size() > 1) {
+        // null_count uses the device union timeline, before column projection.
+        RowNormalizer normalizer = new RowNormalizer(true);
+        stats.addAll(
+            FsStatistics.scan(
+                model(),
+                device.getKey(),
+                device.getValue(),
+                readOptions,
+                count,
+                visitor ->
+                    executor.scan(
+                        "SELECT * FROM " + device.getKey() + predicate + " ORDER BY time ASC",
+                        row -> visitor.visit(normalizer.apply(row)))));
+      }
+      if (!integral) {
+        result.addAll(stats);
+        continue;
+      }
+      List<FsColumn> fields =
+          FsRowReader.selectColumns(device.getValue(), readOptions.getColumns());
+      Map<List<String>, SqlRow> ordinary = new LinkedHashMap<>();
+      for (SqlRow row : stats)
+        ordinary.put(java.util.Arrays.asList(row.get("field"), row.get("window_index")), row);
+      List<ReadOptions.Window> windows = readOptions.getWindows();
+      for (int i = 0; i < Math.max(1, windows.size()); i++) {
+        String where = predicate;
+        String index = null;
+        ReadOptions.Window window = null;
+        if (!windows.isEmpty()) {
+          window = windows.get(i);
+          index = Integer.toString(i);
+          where = " WHERE time >= " + window.getStart() + " AND time <= " + window.getEnd();
+          if (readOptions.getNumericFilter() != null)
+            where += " AND " + readOptions.getNumericFilter().getCondition();
+        }
+        for (FsColumn field : fields) {
+          String sql =
+              "SELECT INTEGRALAVG("
+                  + identifier(field.getName())
+                  + ") AS fs_integral FROM "
+                  + device.getKey()
+                  + where;
+          List<SqlRow> values = executor.query(sql);
+          if (values.isEmpty() && readOptions.getAggregates().size() == 1) continue;
+          SqlRow base = ordinary.get(java.util.Arrays.asList(field.getName(), index));
+          Map<String, String> cells = new LinkedHashMap<>();
+          Map<String, String> types = new LinkedHashMap<>();
+          if (base != null) {
+            cells.putAll(base.asMap());
+            types.putAll(base.getDataTypes());
+          }
+          if (window != null) {
+            cells.put("window_index", index);
+            cells.put("window_start", Long.toString(window.getStart()));
+            cells.put("window_end", Long.toString(window.getEnd()));
+          }
+          cells.put("model", model());
+          cells.put("object", device.getKey());
+          cells.put("field", field.getName());
+          cells.put("data_type", field.getDataType());
+          cells.put("integralavg", values.isEmpty() ? null : values.get(0).get("fs_integral"));
+          types.put("integralavg", "DOUBLE");
+          cells.put("stats_source", base == null ? "udf" : "scan+udf");
+          result.add(new SqlRow(cells, types));
+        }
+      }
     }
     return result;
   }
@@ -326,30 +382,30 @@ public class TreeFilesystemSchemaProvider implements FilesystemSchemaProvider {
     String time = options.timePredicate();
     NumericFilter filter = options.getNumericFilter();
     if (filter == null) return time;
-    boolean found = false;
+    Set<String> missing = new LinkedHashSet<>(filter.getFields());
     for (SqlRow row : schema) {
       Path series = new Path(row.get("Timeseries"), true);
-      if (!series.getDeviceString().equals(toTreePath(path)))
+      if (!toTreePath(fromTreePath(series.getDeviceString())).equals(toTreePath(path)))
         throw new IllegalArgumentException(
             String.format(
                 FsReadMessages
                     .EXCEPTION_NUMERIC_FILTERING_REQUIRES_A_TREE_DEVICE_AND_A_NUMERIC_MEASUREMENT_ARG_06D8EDB4,
                 path));
-      if (series.getMeasurement().equals(filter.getField())) {
+      if (missing.contains(series.getMeasurement())) {
         String type = row.get("DataType");
-        found =
-            "INT32".equals(type)
-                || "INT64".equals(type)
-                || "FLOAT".equals(type)
-                || "DOUBLE".equals(type);
+        if ("INT32".equals(type)
+            || "INT64".equals(type)
+            || "FLOAT".equals(type)
+            || "DOUBLE".equals(type)) missing.remove(series.getMeasurement());
       }
     }
-    if (!found)
+    if (!missing.isEmpty())
       throw new IllegalArgumentException(
           String.format(
               FsReadMessages
                   .EXCEPTION_NUMERIC_FILTERING_REQUIRES_A_TREE_DEVICE_AND_A_NUMERIC_MEASUREMENT_ARG_06D8EDB4,
-              filter.getField()));
+              missing.iterator().next()));
+    if (time.contains(" OR ")) time = " WHERE (" + time.substring(" WHERE ".length()) + ")";
     return (time.isEmpty() ? " WHERE " : time + " AND ") + filter.getCondition();
   }
 

@@ -195,7 +195,9 @@ public class FilesystemCommandParser {
       case COUNT:
         validateScope(args);
         if (type == FilesystemCommand.Type.STATS && args.has("--aggregates")) {
-          validateAggregates(args.value("--aggregates"));
+          String names = args.value("--aggregates").toLowerCase(java.util.Locale.ROOT);
+          validateAggregates(names);
+          args.options.put("--aggregates", names);
         }
         FilesystemCommand metadata =
             withReadOptions(FilesystemCommand.path(type, args.path(false)), args, "-f");
@@ -522,6 +524,7 @@ public class FilesystemCommandParser {
               || "max".equals(aggregate)
               || "sum".equals(aggregate)
               || "avg".equals(aggregate)
+              || "integralavg".equals(aggregate)
               || "median".equals(aggregate)
               || "first".equals(aggregate)
               || "last".equals(aggregate)
@@ -874,7 +877,8 @@ public class FilesystemCommandParser {
               || "--tag-filter".equals(flag)
               || "--tag-match".equals(flag);
         case "stats":
-          return "-f".equals(flag)
+          return "--numeric".equals(flag)
+              || "-f".equals(flag)
               || "--format".equals(flag)
               || "-d".equals(flag)
               || "--device".equals(flag)

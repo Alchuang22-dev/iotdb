@@ -66,6 +66,44 @@ public class TreeFilesystemSchemaProviderTest {
   }
 
   @Test
+  public void integralAvgUsesTheRegisteredFunctionAfterTheFilter() throws SQLException {
+    String device = "root.weather.63Street";
+    when(executor.query("SHOW TIMESERIES root.weather.`63Street`"))
+        .thenReturn(SqlRow.list(SqlRow.of("Timeseries", device + ".wind", "DataType", "DOUBLE")));
+    String query =
+        "SELECT INTEGRALAVG(wind) AS fs_integral FROM "
+            + device
+            + " WHERE time >= 9 AND (`wind` > 8)";
+    when(executor.query(query)).thenReturn(SqlRow.list(SqlRow.of("fs_integral", "14.25")));
+    List<SqlRow> rows =
+        provider.stats(
+            FsPath.absolute("/root/weather/63Street"),
+            FilesystemCommandParser.parse(
+                    "stats -m wind --start 9 --numeric wind:gt:8 --aggregates INTEGRALAVG /root/weather/63Street")
+                .getReadOptions());
+    assertEquals(1, rows.size());
+    assertEquals("14.25", rows.get(0).get("integralavg"));
+    assertEquals("DOUBLE", rows.get(0).getDataType("integralavg"));
+    verify(executor).query(query);
+  }
+
+  @Test
+  public void noUdfRowsYieldsAnEmptyStatisticsPage() throws SQLException {
+    when(executor.query("SHOW TIMESERIES root.sg.d"))
+        .thenReturn(SqlRow.list(SqlRow.of("Timeseries", "root.sg.d.x", "DataType", "DOUBLE")));
+    assertEquals(
+        0,
+        provider
+            .stats(
+                FsPath.absolute("/root/sg/d"),
+                FilesystemCommandParser.parse(
+                        "stats -m x --end 1 --aggregates integralavg /root/sg/d")
+                    .getReadOptions())
+            .size());
+    verify(executor).query("SELECT INTEGRALAVG(x) AS fs_integral FROM root.sg.d WHERE time <= 1");
+  }
+
+  @Test
   public void deviceCatFiltersBeforeProjectionAndPagination() throws SQLException {
     when(executor.query("SHOW TIMESERIES root.sg.d"))
         .thenReturn(

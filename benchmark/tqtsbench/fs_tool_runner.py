@@ -50,6 +50,10 @@ def integer(value, name, low, high):
     return value
 
 
+def find_depth(args):
+    return integer(args.get("max_depth", 6), "max_depth", 1, 12)
+
+
 def path_arg(value, package):
     scope = "/root/" + package
     if not isinstance(value, str) or not re.fullmatch(r"/[A-Za-z_0-9/-]+", value):
@@ -88,6 +92,8 @@ def help_text(scope, features=()):
     }
 
 
+    if "registered-stats" in features:
+        result["commands"]["stats"] += " Explicit aggregate names also accept available database bindings, case-insensitively. Device stats accepts the same numeric where condition as cat, before aggregation."
     result["commands"]["stats"] += " Statistics remain separate per object/entity and window; cross-entity ranking is not pooled averaging. Preserve object and window keys when combining results."
     if "temporal" in features:
         result["commands"]["gaps"] = "Complete non-null successive gaps: required path and field; optional start_ms/end_ms OR windows, limit=1..2000 (default200), offset>=0. Inclusive windows are assigned by LATER observation time; the actual preceding non-null observation may be outside the window. Return distinct first/last/min/max gap samples (earliest tied min/max), observed_at, previous_at, exact decimal gap_ms, selected_as; deduplicate by entity/window/observed_at. Full scan, never sampled. Each device is independent. Empty/no-gap window has no row. Structured pages with next_offset."
@@ -114,7 +120,7 @@ def allowed_parameters(cmd, features):
     allowed = {"command"}
     if cmd not in {"help", "windows"}:
         allowed.add("paths" if cmd in {"paste", "join"} else "path")
-    if cmd == "cat":
+    if cmd == "cat" or (cmd == "stats" and "registered-stats" in features):
         allowed.add("where")
     if cmd in READ | {"stats", "schema", "count", "extreme"}:
         allowed.add("measurements")
@@ -329,14 +335,19 @@ def build_command(args, package, features=()):
         parts += ["--offset", str(integer(args.get("offset",0),"offset",0,100000000))]
     if "aggregates" in args:
         values = args["aggregates"]
-        if not isinstance(values,list) or not values or any(v not in AGGREGATES for v in values):
+        available = AGGREGATES
+        if "registered-stats" in features:
+            available = (*AGGREGATES, "integralavg")
+            if isinstance(values, list):
+                values = [v.lower() if isinstance(v, str) else v for v in values]
+        if not isinstance(values,list) or not values or any(v not in available for v in values):
             raise ValueError("aggregates must be a nonempty subset of " + ",".join(AGGREGATES))
         parts += ["--aggregates", ",".join(values)]
     if cmd == "tree":
         parts += ["-L",str(integer(args.get("max_depth",3),"max_depth",1,12))]
     if cmd == "find":
         parts += paths
-        parts += ["-maxdepth",str(integer(args.get("max_depth",6),"max_depth",1,12))]
+        parts += ["-maxdepth",str(find_depth(args))]
         if "type" in args:
             if args["type"] not in ("f","d"):
                 raise ValueError("type must be f or d")
@@ -439,6 +450,74 @@ def filesystem_page(args, rows, package):
     return page(low)
 
 
+def function_directory(args):
+    """Public, installation-scoped bindings. Only functions enabled for this backend appear."""
+    command = args["command"]
+    entries = {
+        "INTEGRALAVG": ("Time-weighted mean of numeric observations by trapezoidal integration over elapsed time.", {"weighted", "integral", "integration", "trapezoidal", "duration", "elapsed", "时间加权", "积分"}),
+        "AVG": ("Arithmetic mean of non-null observations, with equal weight per sample.", {"arithmetic", "ordinary", "sample", "samples", "unweighted", "算术", "算术平均"}),
+    }
+    path = args["path"]
+    if path == "/@functions" and command in ("find", "ls"):
+        allowed = {"command", "path", "pattern"}
+        if command == "find":
+            # Every function entry is a direct child, within every valid depth.
+            find_depth(args)
+            allowed.add("max_depth")
+        if set(args) - allowed:
+            raise ValueError("Directory lookup accepts path and an optional find pattern")
+        query = args.get("pattern", "")
+        if not isinstance(query, str) or len(query) > 256:
+            raise ValueError("Expected a short search string")
+        tokens = set(re.findall(r"[^\W_]+", query.casefold()))
+        generic = {"mean", "average", "averages", "avg", "平均"}
+        all_rows = command == "ls" or not tokens
+        names = [n for n, (_, tags) in entries.items()
+                 if all_rows or n.lower() in tokens or tokens & tags]
+        if not names and tokens & generic:
+            names = list(entries)
+    elif command == "cat" and path.startswith("/@functions/") and set(args) == {"command", "path"}:
+        name = path.removeprefix("/@functions/").upper()
+        if name not in entries:
+            raise ValueError("Unknown function in this directory")
+        names = [name]
+    else:
+        raise ValueError("Use ls or find on /@functions, or cat a function entry")
+    return {"rows": [{"name": n, "meaning": entries[n][0],
+                      "template": {"command": "stats", "path": "<device path>",
+                                   "measurements": ["<numeric field>"], "aggregates": [n]}}
+                     for n in names], "has_more": False, "is_error": False}
+
+
+def stats_scope_receipt(args, payload):
+    """Describe a successful, complete native aggregate without changing its values."""
+    if payload.get("is_error") or payload.get("truncated"):
+        return payload
+    try:
+        rows = [json.loads(line) for line in payload["stdout"].splitlines() if line.strip()]
+    except (KeyError, ValueError):
+        return payload
+    metadata = {"model", "object", "field", "data_type", "stats_source",
+                "window_index", "window_start", "window_end"}
+    if any(not isinstance(row, dict) or not {"object", "field"}.issubset(row) for row in rows):
+        return payload
+    summary = {
+        "measurements": sorted({row["field"] for row in rows}),
+        "where_before_aggregation": args.get("where"),
+        "time": args.get("windows") or {
+            "start_ms_inclusive": args.get("start_ms"),
+            "end_ms_inclusive": args.get("end_ms"),
+        },
+        "time_null": "unbounded",
+        "statistics": sorted({key for row in rows for key in row if key not in metadata}),
+        "grain": ("one aggregate row per object, measurement and supplied window"
+                  if args.get("windows") else
+                  "one aggregate row per object and measurement over the full filtered range"),
+        "result_rows": len(rows),
+    }
+    return {"aggregation": summary, **payload}
+
+
 def execute(config, request):
     args, kind = request["arguments"], request["kind"]
     folder = Path(config["output"]) / ("call-"+hashlib.sha256(request["callId"].encode()).hexdigest()[:20])
@@ -449,14 +528,23 @@ def execute(config, request):
     try:
         if kind == "context":
             payload = context_page(json.loads(Path(config["context"]).read_text()), args)
+        elif (kind == "fs" and "registered-stats" in config.get("features", [])
+              and isinstance(args.get("path"), str)
+              and args["path"].split("/")[:2] == ["", "@functions"]):
+            payload = function_directory(args)
         elif kind == "fs":
             command = build_command(args,config["package"],config.get("features",[]))
             if command is None:
                 payload = help_text("/root/"+config["package"],config.get("features",[]))
+                if config.get("function_directory_hint") and "registered-stats" in config.get("features", []):
+                    payload["function_directory"] = "Find database functions by meaning: find path=/@functions pattern=<operation>; hits include a call template."
             else:
                 (folder/"native-command.txt").write_text(command)
-                creds=json.loads(Path(config["credentials"]).read_text())
-                argv=["/usr/bin/time","-v","-o",str(folder/"resources.txt"),config["cli"],"-h","127.0.0.1","-p","32867","-u",creds["username"],"-pw",creds["password"],"-sql_dialect","tree","--access_mode","filesystem","-disableISO8601","-e",command]
+                if config.get("native_fs_launcher"):
+                    argv = ["/usr/bin/time", "-v", "-o", str(folder/"resources.txt"), config["native_fs_launcher"], command]
+                else:
+                    creds=json.loads(Path(config["credentials"]).read_text())
+                    argv=["/usr/bin/time","-v","-o",str(folder/"resources.txt"),config["cli"],"-h","127.0.0.1","-p","32867","-u",creds["username"],"-pw",creds["password"],"-sql_dialect","tree","--access_mode","filesystem","-disableISO8601","-e",command]
                 with tempfile.TemporaryDirectory(prefix="iotdb-fs-", dir=folder) as spill_dir:
                     env={**os.environ,"_JAVA_OPTIONS":"-Xms128m -Xmx8g -XX:MaxDirectMemorySize=512m -Djava.io.tmpdir=" + shlex.quote(spill_dir)}
                     timed_out=False
@@ -493,6 +581,8 @@ def execute(config, request):
                     payload=filesystem_page(args, rows, config["package"])
                 if payload.get("truncated"):
                     payload["continuation"]="Narrow the path or parameters. Raw output is retained offline and cannot be opened by the agent."
+                if args["command"] == "stats" and config.get("stats_scope_receipt"):
+                    payload = stats_scope_receipt(args, payload)
         else:
             raise ValueError("Only context and fs requests are permitted")
     except RequestError as exc:

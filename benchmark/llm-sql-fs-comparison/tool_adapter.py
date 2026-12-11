@@ -603,6 +603,7 @@ def build_typed_filesystem_command(
     shape_boundary=False,
     segment_functions=False,
     core_policies=False,
+    numeric_row_filters=False,
 ):
     """Validate typed FS arguments and render one deterministic CLI command."""
     parameters = normalize_fs_time_bounds(parameters)
@@ -617,6 +618,8 @@ def build_typed_filesystem_command(
         "tagOperator",
         "tagValue",
     }
+    if numeric_row_filters:
+        allowed_keys.add("where")
     if segment_functions:
         allowed_keys.update({"refStartMs", "refEndMs"})
         allowed_keys.update({"function", "direction", "form", "delta", "gapMs", "detail", "order"})
@@ -735,6 +738,7 @@ def build_typed_filesystem_command(
         "tagName": filter_commands,
         "tagOperator": filter_commands,
         "tagValue": filter_commands,
+        "where": {"cat"},
         "aggregates": {"stats"},
     }
     if "windows" in parameters:
@@ -1005,6 +1009,9 @@ def build_typed_filesystem_command(
             tokens.append(parameters["tagValue"])
     if "aggregates" in parameters:
         tokens.extend(["--aggregates", ",".join(parameters["aggregates"])])
+    if "where" in parameters:
+        from cat_where import encode_where
+        tokens.extend(["--numeric", encode_where(parameters["where"], FsCommandError)])
     tokens.append(path)
     rendered = shlex.join(tokens)
     validate_command(rendered, "filesystem", database)
@@ -1060,6 +1067,7 @@ def validate_command(command, arm, database):
                 "--windows",
             },
             "cat": {
+                "--numeric",
                 "-f",
                 "--format",
                 "-m",

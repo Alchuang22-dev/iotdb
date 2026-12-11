@@ -21,22 +21,33 @@ package org.apache.iotdb.cli.fs.command;
 import org.apache.iotdb.cli.i18n.FsReadMessages;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Pattern;
 
-/** A single measurement comparison. Identifiers and numeric literals are validated before use. */
+/** Conjunction of validated row-local numeric comparisons. */
 public final class NumericFilter {
   private static final Pattern NUMBER =
       Pattern.compile("[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?");
-  private final String field;
+  private final Set<String> fields;
   private final String condition;
 
-  private NumericFilter(String field, String condition) {
-    this.field = field;
+  private NumericFilter(Set<String> fields, String condition) {
+    this.fields = Set.copyOf(fields);
     this.condition = condition;
   }
 
   static NumericFilter parse(String text) {
+    List<String> conditions = new ArrayList<>();
+    Set<String> fields = new LinkedHashSet<>();
+    for (String leaf : text.split("@", -1)) {
+      conditions.add(parseLeaf(leaf, fields));
+    }
+    return new NumericFilter(fields, String.join(" AND ", conditions));
+  }
+
+  private static String parseLeaf(String text, Set<String> fields) {
     String[] parts = text.split(":", -1);
     if (parts.length != 3 || !parts[0].matches("[A-Za-z_][A-Za-z0-9_]*")) throw invalid();
     String[] values = parts[2].split(",", -1);
@@ -72,7 +83,8 @@ public final class NumericFilter {
           || !Double.isFinite(Double.parseDouble(value))) throw invalid();
       clauses.add("`" + parts[0] + "` " + op + " " + value);
     }
-    return new NumericFilter(parts[0], "(" + String.join(" OR ", clauses) + ")");
+    fields.add(parts[0]);
+    return "(" + String.join(" OR ", clauses) + ")";
   }
 
   private static IllegalArgumentException invalid() {
@@ -82,7 +94,17 @@ public final class NumericFilter {
   }
 
   public String getField() {
-    return field;
+    if (fields.size() != 1) throw invalid();
+    return fields.iterator().next();
+  }
+
+  public Set<String> getFields() {
+    return fields;
+  }
+
+  public String tableCondition() {
+    // Identifiers are validated, and numeric literals cannot contain quote characters.
+    return condition.replace('`', '"');
   }
 
   public String getCondition() {

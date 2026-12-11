@@ -99,6 +99,9 @@ test("window profiles expose enabled stats modes and preserve the legacy command
   }
   const features = {filteredStats: true, predicateRuns: true, rollingWindows: true, segmentFunctions: true};
   const all = await parameters(features);
+  assert.equal(all.where, undefined);
+  const withRows = await parameters({...features, numericRowFilters:true});
+  assert.deepEqual(withRows.where.oneOf[0], withRows.where.oneOf[1].properties.all.items);
   assert.deepEqual(all.window.enum, ["explicit", "fixed", "sliding", "condition", "variation", "session"]);
   assert(!all.command.enum.includes("rolling") && !all.command.enum.includes("runs"));
   assert(!all.metric && !all.function.enum.includes("variation") && all.function.enum.includes("match"));

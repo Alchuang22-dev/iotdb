@@ -21,9 +21,9 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import { apply } from './fs-discovery-tools.mjs';
 const toolsModule=pathToFileURL(process.argv[2]).href;
-for (const features of [[], ['temporal','extreme'], ['grid'], ['reduce'], ['temporal','extreme','grid','reduce']]) {
+for (const features of [[], ['temporal','extreme'], ['grid'], ['reduce'], ['temporal','extreme','grid','reduce'], ['registered-stats']]) {
   const registered=[];
   await apply({tools:{register:tool=>registered.push(tool)}},{features,toolsModule});
   assert.equal(registered.length,2);
 }
-console.log('Five active feature configurations compile with the real DSH schema compiler; no model calls.');
+console.log('Six active feature configurations compile with the real DSH schema compiler; no model calls.');

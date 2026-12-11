@@ -66,6 +66,34 @@ public class TableFilesystemSchemaProviderTest {
   }
 
   @Test
+  public void rawCatConjoinsNumericLeavesBeforeProjectionAndPaging() throws SQLException {
+    mockTableExists("db1", "table1");
+    when(executor.query("DESC db1.table1 DETAILS"))
+        .thenReturn(
+            SqlRow.list(
+                SqlRow.of("ColumnName", "x", "DataType", "DOUBLE", "Category", "FIELD"),
+                SqlRow.of("ColumnName", "y", "DataType", "INT32", "Category", "FIELD")));
+    String sql =
+        "SELECT * FROM db1.table1 WHERE time >= 7 AND (\"x\" = 3 OR \"x\" = 4) AND (\"y\" < 9) ORDER BY time ASC";
+    when(executor.query(sql))
+        .thenReturn(
+            SqlRow.list(
+                SqlRow.of("time", "7", "x", "3", "y", "8"),
+                SqlRow.of("time", "8", "x", "4", "y", "6")));
+    List<String> found = new java.util.ArrayList<>();
+    new org.apache.iotdb.cli.fs.FsRowReader(provider)
+        .scan(
+            FsPath.absolute("/db1/table1.csv"),
+            FilesystemCommandParser.parse(
+                    "cat -m y --start 7 --numeric x:in:3,4@y:lt:9 --offset 1 -n 1 /db1/table1.csv")
+                .getReadOptions(),
+            false,
+            row -> found.add(row.get("y")));
+    assertEquals(List.of("6"), found);
+    verify(executor).query(sql);
+  }
+
+  @Test
   public void adjacentChangeRanksSignedFinitePairsWithoutLosingIntegerPrecision() throws Exception {
     String command = "segments /db/t.csv --function lag --field v --direction ";
     List<FsColumn> schema = List.of(new FsColumn("v", "FIELD", "INT64"));
